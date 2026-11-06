@@ -23,6 +23,16 @@ const clientSchema = new mongoose.Schema(
             email: { type: String, required: true },
             pais: String,
         },
+
+        /** BLE Intacsep — per-client feature flags and polling. */
+        ble: {
+            /** Allow BLE tags / tab for this client. */
+            enabled: { type: Boolean, default: false },
+            /** Allow creating bitácora events from BLE detections. */
+            eventosEnabled: { type: Boolean, default: false },
+            /** Seconds between position/presence polls for this client's tags. */
+            posicionIntervaloSeg: { type: Number, default: 30, min: 5 },
+        },
     },
     { timestamps: true }
 );

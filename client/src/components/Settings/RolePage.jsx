@@ -45,6 +45,7 @@ const emptyPerms = {
   control_patios_remolques:{create: false, read: false, update: false, delete: false},
   eventos_wialon:         {create: false, read: false, update: false, delete: false},
   map_wialon:             {create: false, read: false, update: false, delete: false},
+  ble_intacsep:           {create: false, read: false, update: false, delete: false},
 };
 
 const emptyFlags = {
@@ -92,6 +93,7 @@ const permLabels = {
   reporte_control_patios:  "Control de patios",
   eventos_wialon:          "Alertas Intacsep",
   map_wialon:              "Mapa Intacsep",
+  ble_intacsep:            "BLE Intacsep",
 };
 
 const disabledPerms = {
@@ -111,7 +113,7 @@ const disabledPerms = {
 };
 
 const permSections = [
-  {label: "Monitoreo",                        keys: ["bitacoras","planes_embarque","buscador_plan","control_patios","control_patios_remolques","eventos_wialon","map_wialon"]},
+  {label: "Monitoreo",                        keys: ["bitacoras","planes_embarque","buscador_plan","control_patios","control_patios_remolques","eventos_wialon","map_wialon","ble_intacsep"]},
   {label: "Bitácoras — Datos",                keys: ["bit_detalles","bit_transportes","bit_eventos"]},
   {label: "Bitácoras — Datos de transporte",  keys: ["gps_id","remolque","tracto","operador"]},
   {label: "Catálogos",                        keys: ["tipos_de_monitoreo","eventos","clientes","origenes","destinos","lineas_transporte","operadores"]},

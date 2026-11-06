@@ -110,7 +110,8 @@ const Sidebar = () => {
   const showControlPatios = hasRead("control_patios");
   const showEventosWialon = hasRead("eventos_wialon");
   const showMapWialon = hasRead("map_wialon");
-  const showMonitoreo = showBitacoras || showPlanesEmbarque || showBuscadorPlan || showControlPatios || showEventosWialon || showMapWialon;
+  const showBleIntacsep = hasRead("ble_intacsep");
+  const showMonitoreo = showBitacoras || showPlanesEmbarque || showBuscadorPlan || showControlPatios || showEventosWialon || showMapWialon || showBleIntacsep;
 
   // Functions
   const openInacModal = () => {
@@ -333,6 +334,12 @@ const Sidebar = () => {
                               {summaryCounts.activeUnits}
                             </span>
                           )}
+                        </li>
+                      )}
+                      {showBleIntacsep && (
+                        <li onClick={() => navigate("/ble-intacsep")} className={isActive("/ble-intacsep") ? "active" : ""}>
+                          <i className="fa fa-bluetooth"></i>
+                          <span>BLE Intacsep</span>
                         </li>
                       )}
                     </ul>

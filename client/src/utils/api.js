@@ -348,3 +348,116 @@ export const flushWialon = async (integrationId) => {
   });
   return await response.json();
 };
+
+// ── BLE tags + sightings (BLE Intacsep) ──────────────────────────────────────
+
+export const fetchBleTags = async ({ active, unassigned, bitacora, cliente } = {}) => {
+  const params = new URLSearchParams();
+  if (active === true) params.set("active", "true");
+  if (active === false) params.set("active", "false");
+  if (unassigned === true) params.set("unassigned", "true");
+  if (bitacora) params.set("bitacora", bitacora);
+  if (cliente) params.set("cliente", cliente);
+  const qs = params.toString();
+  const response = await authFetch(`${baseUrl}/ble-tags${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+  });
+  if (!response.ok) throw new Error("Failed to fetch BLE tags");
+  return await response.json();
+};
+
+export const fetchBitacoraBleTags = async (bitacoraMongoId) => {
+  const response = await authFetch(`${baseUrl}/bitacoras/${bitacoraMongoId}/ble-tags`, {
+    method: "GET",
+  });
+  if (!response.ok) throw new Error("Failed to fetch bitácora BLE tags");
+  return await response.json();
+};
+
+export const linkBleTagToBitacora = async (bitacoraMongoId, payload) => {
+  const response = await authFetch(`${baseUrl}/bitacoras/${bitacoraMongoId}/ble-tags`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to link BLE tag");
+  }
+  return await response.json();
+};
+
+export const unlinkBleTagFromBitacora = async (bitacoraMongoId, bleId) => {
+  const response = await authFetch(
+    `${baseUrl}/bitacoras/${bitacoraMongoId}/ble-tags/${encodeURIComponent(bleId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to unlink BLE tag");
+  }
+  return await response.json();
+};
+
+export const upsertBleTag = async (payload) => {
+  const response = await authFetch(`${baseUrl}/ble-tags`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to save BLE tag");
+  }
+  return await response.json();
+};
+
+export const deleteBleTag = async (bleId) => {
+  const response = await authFetch(`${baseUrl}/ble-tags/${encodeURIComponent(bleId)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to delete BLE tag");
+  }
+  return await response.json();
+};
+
+export const fetchBleSightings = async ({ bleId, limit = 100, since } = {}) => {
+  const params = new URLSearchParams();
+  if (bleId) params.set("bleId", bleId);
+  if (limit) params.set("limit", String(limit));
+  if (since) params.set("since", since);
+  const response = await authFetch(`${baseUrl}/ble-sightings?${params.toString()}`, {
+    method: "GET",
+  });
+  if (!response.ok) throw new Error("Failed to fetch BLE sightings");
+  return await response.json();
+};
+
+export const createBleSighting = async (payload) => {
+  const response = await authFetch(`${baseUrl}/ble-sightings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to save BLE sighting");
+  }
+  return await response.json();
+};
+
+export const clearBleSightings = async ({ bleId } = {}) => {
+  const params = new URLSearchParams();
+  if (bleId) params.set("bleId", bleId);
+  const qs = params.toString();
+  const response = await authFetch(`${baseUrl}/ble-sightings${qs ? `?${qs}` : ""}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to clear BLE sightings");
+  }
+  return await response.json();
+};

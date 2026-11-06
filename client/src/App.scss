@@ -13073,6 +13073,53 @@ td:has(.action-buttons) {
   }
 }
 
+.ble-map-marker {
+  background: transparent;
+  border: none;
+
+  &__dot {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: #2563eb;
+    border: 3px solid #fff;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 0.85rem;
+  }
+}
+
+.ble-map-popup {
+  &__actions {
+    padding: 10px 14px 12px;
+    border-top: 1px solid #f3f4f6;
+    background: #fafbfc;
+  }
+
+  &__btn {
+    width: 100%;
+    border: none;
+    border-radius: 8px;
+    background: #2563eb;
+    color: #fff;
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 8px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+
+    &:hover {
+      background: #1d4ed8;
+    }
+  }
+}
+
 // ── Marker Cluster ────────────────────────────────────────────
 .wialon-cluster-wrapper {
   background: transparent !important;
@@ -13823,3 +13870,212 @@ td:has(.action-buttons) {
   }
 }
 
+
+/* —— Test BLE mockup —— */
+#testBlePage {
+  .ble-test {
+    padding: 16px 20px 40px;
+    max-width: 1100px;
+  }
+
+  .ble-test__banner {
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 0.9rem;
+    color: #1e3a5f;
+    margin-bottom: 12px;
+    line-height: 1.45;
+  }
+
+  .ble-test__capabilities {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .ble-test__status {
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    font-size: 0.875rem;
+
+    &.is-error {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+  }
+
+  .ble-test__card {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  }
+
+  .ble-test__card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+
+    h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 600;
+      color: #1f2937;
+
+      i {
+        margin-right: 8px;
+        color: #2563eb;
+      }
+    }
+  }
+
+  .ble-test__subhead {
+    margin: 16px 0 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #4b5563;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .ble-test__meta {
+    color: #6b7280;
+    font-size: 0.85rem;
+    margin: 0 0 12px;
+  }
+
+  .ble-test__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ble-btn {
+    appearance: none;
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #374151;
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+
+    &:hover:not(:disabled) {
+      background: #f9fafb;
+      border-color: #9ca3af;
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    &--primary {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+
+      &:hover:not(:disabled) {
+        background: #1d4ed8;
+        border-color: #1d4ed8;
+      }
+    }
+
+    &--danger {
+      color: #b91c1c;
+      border-color: #fecaca;
+
+      &:hover:not(:disabled) {
+        background: #fef2f2;
+      }
+    }
+
+    &--sm {
+      padding: 4px 8px;
+      font-size: 0.78rem;
+    }
+  }
+
+  .ble-test__form {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  .ble-test__table-wrap {
+    overflow-x: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+
+    &--tall {
+      max-height: 320px;
+      overflow-y: auto;
+    }
+  }
+
+  .ble-test__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+    margin: 0;
+
+    th,
+    td {
+      padding: 8px 10px;
+      border-bottom: 1px solid #f3f4f6;
+      text-align: left;
+      vertical-align: middle;
+    }
+
+    th {
+      background: #f8fafc;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #6b7280;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+
+    tbody tr {
+      cursor: pointer;
+
+      &:hover {
+        background: #f9fafb;
+      }
+
+      &.is-selected {
+        background: #eff6ff;
+      }
+    }
+  }
+
+  .ble-test__id {
+    font-size: 0.75rem;
+    word-break: break-all;
+    color: #1f2937;
+  }
+
+  .ble-test__empty {
+    text-align: center;
+    color: #9ca3af;
+    padding: 18px 10px !important;
+    cursor: default;
+  }
+}

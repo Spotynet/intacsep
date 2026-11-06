@@ -1,0 +1,106 @@
+import mongoose from "mongoose";
+
+/**
+ * Registry of BLE beacons (e.g. HoneyComm H8).
+ * Linking to a Bitacora inherits cliente / transportes / GPS context from that bitácora.
+ */
+const BleTagSchema = new mongoose.Schema(
+  {
+    bleId: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+      index: true,
+    },
+    label: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    name: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    /** Folio BLE (UI label); stored historically as placa. */
+    placa: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      default: null,
+    },
+    /** Client that owns / may use this tag (matches Bitacora.cliente = razon_social). */
+    cliente: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
+    clienteId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Client",
+      default: null,
+      index: true,
+    },
+    /** Optional link to a transporte embedded in the bitácora (display id). */
+    transporteId: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    /** Stable transporte.internalId when linked to a bitácora transporte. */
+    transporteInternalId: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
+    /** Mongo ObjectId of the Bitacora this tag belongs to. */
+    bitacora: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Bitacora",
+      default: null,
+      index: true,
+    },
+    /** Denormalized Bitacora.bitacora_id for display/search. */
+    bitacoraId: {
+      type: String,
+      trim: true,
+      default: null,
+      index: true,
+    },
+    notes: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    active: {
+      type: Boolean,
+      default: true,
+    },
+    registeredBy: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    linkedAt: {
+      type: Date,
+      default: null,
+    },
+    linkedBy: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+  },
+  {timestamps: true}
+);
+
+BleTagSchema.index({placa: 1});
+BleTagSchema.index({cliente: 1, active: 1});
+BleTagSchema.index({active: 1, updatedAt: -1});
+BleTagSchema.index({bitacora: 1, active: 1});
+
+const BleTag = mongoose.model("BleTag", BleTagSchema);
+export default BleTag;

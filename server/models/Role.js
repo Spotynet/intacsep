@@ -54,6 +54,7 @@ const RoleSchema = new mongoose.Schema({
   control_patios_remolques: permissionSchema,
   eventos_wialon: permissionSchema,
   map_wialon: permissionSchema,
+  ble_intacsep: permissionSchema,
 
   // Sistema de permisos de clientes
   client_access: {

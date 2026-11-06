@@ -66,12 +66,78 @@ const complianceLabel = (status) => {
   return "Sin geocerca";
 };
 
+const formatBleSeenAt = (iso) => {
+  if (!iso) return "—";
+  try {
+    return new Date(iso).toLocaleString("es-MX", {
+      dateStyle: "short",
+      timeStyle: "medium",
+      hour12: false,
+    });
+  } catch {
+    return String(iso);
+  }
+};
+
+const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
+  const folio = tag.folioBle || tag.placa || "—";
+  const label = tag.label || "—";
+  const bleId = tag.bleId || "—";
+  const coords =
+    tag.lat != null && tag.lng != null
+      ? `${Number(tag.lat).toFixed(6)}, ${Number(tag.lng).toFixed(6)}`
+      : "—";
+  const seenAt = formatBleSeenAt(tag.seenAt);
+  const registerBtn = canRegister
+    ? `<button type="button" class="ble-map-popup__btn" data-ble-register="${String(bleId).replace(/"/g, "&quot;")}">
+         <i class="fa fa-plus"></i> Registrar evento con esta posición
+       </button>`
+    : "";
+  return `
+    <div class="wialon-popup ble-map-popup">
+      <div class="wialon-popup__header" style="background:linear-gradient(135deg,#eff6ff 0%,#f8fafc 100%)">
+        <div class="wialon-popup__heading-badge" style="background:#2563eb">
+          <i class="fa fa-bluetooth-b"></i>
+        </div>
+        <div class="wialon-popup__title">
+          <div class="wialon-popup__name">${label}</div>
+          <div class="wialon-popup__sub">Tag BLE</div>
+        </div>
+      </div>
+      <div class="wialon-popup__grid">
+        <div class="wialon-popup__label">Folio BLE</div>
+        <div class="wialon-popup__value">${folio}</div>
+        <div class="wialon-popup__label">Etiqueta</div>
+        <div class="wialon-popup__value">${label}</div>
+        <div class="wialon-popup__label">ID tag</div>
+        <div class="wialon-popup__value"><code>${bleId}</code></div>
+        <div class="wialon-popup__label">Coordenadas</div>
+        <div class="wialon-popup__value">${coords}</div>
+        <div class="wialon-popup__label">Última detección</div>
+        <div class="wialon-popup__value">${seenAt}</div>
+      </div>
+      ${registerBtn ? `<div class="ble-map-popup__actions">${registerBtn}</div>` : ""}
+    </div>
+  `;
+};
+
+const createBleIcon = () =>
+  L.divIcon({
+    className: "ble-map-marker",
+    html: `<div class="ble-map-marker__dot"><i class="fa fa-bluetooth-b"></i></div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+    popupAnchor: [0, -16],
+  });
+
 const WialonMap = ({
   searchTerm = "",
   unitIds = null,
   className = "",
   isActive = true,
   onComplianceChange,
+  bleMarkers = null,
+  onBleRegisterEvent = null,
 }) => {
   const {session: wialonSession, loading: unitsLoading} = useWialon();
   const mapRef = useRef(null);
@@ -79,11 +145,14 @@ const WialonMap = ({
   const sessionRef = useRef(null);
   const markersRef = useRef({});
   const tracesRef = useRef({});
+  const bleLayerRef = useRef(null);
   const geofenceLayerRef = useRef(null);
   const complianceFittedRef = useRef(false);
   const complianceByUnitRef = useRef({});
   const complianceRefreshTimer = useRef(null);
   const loadGeofencesRef = useRef(null);
+  const onBleRegisterEventRef = useRef(onBleRegisterEvent);
+  onBleRegisterEventRef.current = onBleRegisterEvent;
 
   const throttleTimers = useRef({});
   const moveendTimer = useRef(null);
@@ -93,6 +162,7 @@ const WialonMap = ({
   const selectedUnitId = useRef(null);
 
   const [status, setStatus] = useState("Inicializando...");
+  const [mapEpoch, setMapEpoch] = useState(0);
   const [unitCount, setUnitCount] = useState(0);
   const [selectedUnit, setSelectedUnit] = useState(null);
   const [units, setUnits] = useState([]);
@@ -106,16 +176,17 @@ const WialonMap = ({
   searchRef.current = searchTerm;
   complianceByUnitRef.current = complianceByUnit;
 
-  const scopedMode = Array.isArray(unitIds) && unitIds.length > 0;
+  // null/undefined → all units; array (even empty) → scoped (BLE-only bitácoras use []).
+  const scopedMode = Array.isArray(unitIds);
 
   // Stable Set<string> of scoped unit IDs; null → no scope (all units).
   // Using JSON key to avoid churning identity on every render.
   const unitIdsKey = useMemo(() => {
-    if (!Array.isArray(unitIds)) return "";
-    return unitIds.map(String).sort().join("|");
+    if (!Array.isArray(unitIds)) return "ALL";
+    return `SCOPE:${unitIds.map(String).sort().join("|")}`;
   }, [unitIds]);
   const unitIdSet = useMemo(() => {
-    if (!Array.isArray(unitIds) || unitIds.length === 0) return null;
+    if (!Array.isArray(unitIds)) return null;
     // Store both the trimmed raw string and its numeric-normalized form so
     // legacy variants like "012345" or "12345.0" still match live IDs.
     const set = new Set();
@@ -127,11 +198,18 @@ const WialonMap = ({
       const n = Number(s);
       if (!Number.isNaN(n)) set.add(String(n));
     }
-    return set.size > 0 ? set : null;
+    return set;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unitIdsKey]);
   const unitIdSetRef = useRef(unitIdSet);
   unitIdSetRef.current = unitIdSet;
+
+  const bleMarkersKey = useMemo(() => {
+    if (!Array.isArray(bleMarkers) || bleMarkers.length === 0) return "";
+    return bleMarkers
+      .map((t) => `${t.bleId}:${t.lat}:${t.lng}:${t.seenAt || ""}`)
+      .join("|");
+  }, [bleMarkers]);
 
   // Helper: apply the optional wialonId scope on a raw items[] from the session.
   const scopeItems = useCallback((items) => {
@@ -805,6 +883,7 @@ const WialonMap = ({
     }).setView([19.43, -99.13], 6);
 
     mapInstance.current = map;
+    setMapEpoch((n) => n + 1);
 
     // Use the shared session from WialonProvider (already logged in)
     const sess = wialonSession || window.wialon.core.Session.getInstance();
@@ -896,6 +975,7 @@ const WialonMap = ({
       markersRef.current = {};
       tracesRef.current = {};
       geofenceLayerRef.current = null;
+      bleLayerRef.current = null;
     };
   }, [wialonSession]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -950,6 +1030,71 @@ const WialonMap = ({
       clearTimeout(t2);
     };
   }, [isActive]);
+
+  // ── BLE tag markers (eventos BLE) ───────────────────────────
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!map) return undefined;
+
+    if (bleLayerRef.current) {
+      map.removeLayer(bleLayerRef.current);
+      bleLayerRef.current = null;
+    }
+
+    const tags = Array.isArray(bleMarkers)
+      ? bleMarkers.filter((t) => t && t.lat != null && t.lng != null && Number.isFinite(Number(t.lat)) && Number.isFinite(Number(t.lng)))
+      : [];
+    if (!tags.length) return undefined;
+
+    const group = L.layerGroup();
+    const canRegister = typeof onBleRegisterEventRef.current === "function";
+    const icon = createBleIcon();
+
+    for (const tag of tags) {
+      const lat = Number(tag.lat);
+      const lng = Number(tag.lng);
+      const marker = L.marker([lat, lng], {icon, title: tag.label || tag.bleId || "BLE"});
+      marker.bindPopup(buildBlePopupHtml(tag, {canRegister}), {
+        maxWidth: 300,
+        className: "wialon-popup-wrapper ble-popup-wrapper",
+      });
+      // Hover opens the info popup (also works on click/touch).
+      marker.on("mouseover", () => marker.openPopup());
+      marker.on("popupopen", () => {
+        const el = marker.getPopup()?.getElement?.();
+        if (!el || !canRegister) return;
+        const btn = el.querySelector("[data-ble-register]");
+        if (!btn) return;
+        btn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onBleRegisterEventRef.current?.(tag);
+        };
+      });
+      group.addLayer(marker);
+    }
+
+    group.addTo(map);
+    bleLayerRef.current = group;
+
+    // Fit to BLE markers when there are no GPS units in scope.
+    if (scopedMode && (!unitIdSet || unitIdSet.size === 0) && !map._bleFitted) {
+      try {
+        const bounds = group.getBounds?.();
+        if (bounds?.isValid?.()) {
+          map.fitBounds(bounds.pad(0.35));
+          map._bleFitted = true;
+        }
+      } catch {}
+    }
+
+    return () => {
+      if (bleLayerRef.current && map) {
+        map.removeLayer(bleLayerRef.current);
+        bleLayerRef.current = null;
+      }
+    };
+  }, [bleMarkersKey, isActive, scopedMode, unitIdSet, mapEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Handlers ───────────────────────────────────────────────
   const handleSelectUnit = useCallback(
