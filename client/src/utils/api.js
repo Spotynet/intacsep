@@ -448,9 +448,10 @@ export const createBleSighting = async (payload) => {
   return await response.json();
 };
 
-export const clearBleSightings = async ({ bleId } = {}) => {
+export const clearBleSightings = async ({ bleId, all = false } = {}) => {
   const params = new URLSearchParams();
   if (bleId) params.set("bleId", bleId);
+  if (all && !bleId) params.set("all", "1");
   const qs = params.toString();
   const response = await authFetch(`${baseUrl}/ble-sightings${qs ? `?${qs}` : ""}`, {
     method: "DELETE",

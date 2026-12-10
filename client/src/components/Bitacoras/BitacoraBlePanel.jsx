@@ -11,12 +11,13 @@ import {
   unlinkBleTagFromBitacora,
 } from "../../utils/api";
 import {
-  createMockScanTick,
   getBluetoothSupport,
   getPhoneGps,
   pickBluetoothDevice,
+  resolveLinkedBleId,
   startLeScan,
 } from "../BleIntacsep/bleScan";
+import {useBlePresence} from "../../context/BlePresenceProvider";
 
 const formatTime = (iso) => {
   if (!iso) return "—";
@@ -41,8 +42,33 @@ const transporteLabel = (t) => {
   return parts.filter(Boolean).join(" · ");
 };
 
+const SIGHTING_POST_THROTTLE_MS = 5000;
+
+const bleOptOutKey = (bitacoraId) => `intacsep:blePresenceOptOut:${bitacoraId}`;
+
+const isBlePresenceOptedOut = (bitacoraId) => {
+  if (!bitacoraId || typeof sessionStorage === "undefined") return false;
+  try {
+    return sessionStorage.getItem(bleOptOutKey(bitacoraId)) === "1";
+  } catch {
+    return false;
+  }
+};
+
+const setBlePresenceOptOut = (bitacoraId, optedOut) => {
+  if (!bitacoraId || typeof sessionStorage === "undefined") return;
+  try {
+    if (optedOut) sessionStorage.setItem(bleOptOutKey(bitacoraId), "1");
+    else sessionStorage.removeItem(bleOptOutKey(bitacoraId));
+  } catch {
+    /* ignore quota / private mode */
+  }
+};
+
 /**
  * BLE tab for a bitácora. Modal open can be controlled from PageHeader (`new-btn`).
+ * While open with linked tags, can run continuous LE scan to post location sightings.
+ * Auto-starts when possible; Chrome still needs a user tap for requestLEScan.
  */
 const BitacoraBlePanel = ({
   bitacoraMongoId,
@@ -51,8 +77,13 @@ const BitacoraBlePanel = ({
   onLinkModalOpenChange,
   eventosEnabled = false,
   posicionIntervaloSeg = 30,
+  onSightingPosted,
+  onTagsChanged,
+  onTrackingStateChange,
 }) => {
   const support = useMemo(() => getBluetoothSupport(), []);
+  const sessionPresence = useBlePresence();
+  const useSessionScan = !!sessionPresence.enabled;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [modalError, setModalError] = useState("");
@@ -69,13 +100,109 @@ const BitacoraBlePanel = ({
   const [transporteKey, setTransporteKey] = useState(null);
 
   const [nearby, setNearby] = useState({});
-  const [scanMode, setScanMode] = useState("idle"); // idle | le | mock
+  const [scanMode, setScanMode] = useState("idle"); // idle | le (modal detect)
   const [detectedDevice, setDetectedDevice] = useState(null);
   const [gps, setGps] = useState(null);
 
+  // Continuous presence tracking for already-linked tags (panel open)
+  const [trackingMode, setTrackingMode] = useState("idle"); // idle | le
+  const [trackingStatus, setTrackingStatus] = useState("");
+  const [trackingGps, setTrackingGps] = useState(null);
+  const [trackingError, setTrackingError] = useState("");
+  /** Chrome blocked auto-start; waiting for a tap to call requestLEScan. */
+  const [needsGesture, setNeedsGesture] = useState(false);
+  const [optedOut, setOptedOut] = useState(() => isBlePresenceOptedOut(bitacoraMongoId));
+
   const stopScanRef = useRef(null);
-  const mockTimerRef = useRef(null);
+  const stopPresenceRef = useRef(null);
+  const presenceGpsTimerRef = useRef(null);
+  const linkedIdsRef = useRef(new Set());
+  const tagsByIdRef = useRef({});
+  const lastPostRef = useRef({});
+  const trackingGpsRef = useRef(null);
+  const unmatchedAdsRef = useRef(0);
+  const eventosEnabledRef = useRef(eventosEnabled);
+  const posicionIntervaloSegRef = useRef(posicionIntervaloSeg);
+  const onSightingPostedRef = useRef(onSightingPosted);
+  const onTagsChangedRef = useRef(onTagsChanged);
+  const onTrackingStateChangeRef = useRef(onTrackingStateChange);
+  const startPresenceLeScanRef = useRef(null);
+  const presenceStartingRef = useRef(false);
+  const userStoppedRef = useRef(optedOut);
   const showModal = !!linkModalOpen;
+
+  useEffect(() => {
+    linkedIdsRef.current = new Set((tags || []).map((t) => t.bleId));
+    const byId = {};
+    for (const t of tags || []) byId[t.bleId] = t;
+    tagsByIdRef.current = byId;
+  }, [tags]);
+
+  useEffect(() => {
+    eventosEnabledRef.current = eventosEnabled;
+  }, [eventosEnabled]);
+
+  useEffect(() => {
+    posicionIntervaloSegRef.current = posicionIntervaloSeg;
+  }, [posicionIntervaloSeg]);
+
+  useEffect(() => {
+    onSightingPostedRef.current = onSightingPosted;
+  }, [onSightingPosted]);
+
+  useEffect(() => {
+    onTagsChangedRef.current = onTagsChanged;
+  }, [onTagsChanged]);
+
+  useEffect(() => {
+    onTrackingStateChangeRef.current = onTrackingStateChange;
+  }, [onTrackingStateChange]);
+
+  useEffect(() => {
+    trackingGpsRef.current = trackingGps;
+  }, [trackingGps]);
+
+  useEffect(() => {
+    const stopped = isBlePresenceOptedOut(bitacoraMongoId);
+    userStoppedRef.current = stopped;
+    setOptedOut(stopped);
+  }, [bitacoraMongoId]);
+
+  useEffect(() => {
+    userStoppedRef.current = optedOut;
+  }, [optedOut]);
+
+  useEffect(() => {
+    if (useSessionScan) {
+      onTrackingStateChangeRef.current?.({
+        mode: sessionPresence.mode,
+        needsGesture: sessionPresence.needsGesture,
+        tagCount: Math.max(tags.length, sessionPresence.trackableCount || 0),
+        canLeScan: !!sessionPresence.canLeScan,
+        optedOut: !!sessionPresence.optedOut,
+      });
+      return;
+    }
+    onTrackingStateChangeRef.current?.({
+      mode: trackingMode,
+      needsGesture,
+      tagCount: tags.length,
+      canLeScan: !!support.canLeScan,
+      optedOut,
+    });
+  }, [
+    useSessionScan,
+    sessionPresence.mode,
+    sessionPresence.needsGesture,
+    sessionPresence.trackableCount,
+    sessionPresence.canLeScan,
+    sessionPresence.optedOut,
+    trackingMode,
+    needsGesture,
+    tags.length,
+    support.canLeScan,
+    optedOut,
+  ]);
 
   const load = useCallback(async () => {
     if (!bitacoraMongoId) return;
@@ -85,6 +212,7 @@ const BitacoraBlePanel = ({
       const data = await fetchBitacoraBleTags(bitacoraMongoId);
       setContext(data.context || null);
       setTags(data.tags || []);
+      onTagsChangedRef.current?.(data?.tags || []);
     } catch (err) {
       setError(err?.message || "No se pudieron cargar los tags BLE.");
     } finally {
@@ -101,14 +229,362 @@ const BitacoraBlePanel = ({
       stopScanRef.current();
       stopScanRef.current = null;
     }
-    if (mockTimerRef.current) {
-      clearInterval(mockTimerRef.current);
-      mockTimerRef.current = null;
-    }
     setScanMode("idle");
   }, []);
 
-  useEffect(() => () => stopScans(), [stopScans]);
+  const stopPresenceTracking = useCallback(() => {
+    if (stopPresenceRef.current) {
+      stopPresenceRef.current();
+      stopPresenceRef.current = null;
+    }
+    if (presenceGpsTimerRef.current) {
+      clearInterval(presenceGpsTimerRef.current);
+      presenceGpsTimerRef.current = null;
+    }
+    setTrackingMode("idle");
+  }, []);
+
+  useEffect(
+    () => () => {
+      stopScans();
+      stopPresenceTracking();
+    },
+    [stopScans, stopPresenceTracking],
+  );
+
+  const throttleMsForTag = useCallback((bleId) => {
+    const tag = tagsByIdRef.current[bleId];
+    const appSeg = Number(posicionIntervaloSegRef.current);
+    const txSeg = Number(tag?.txIntervalSeg);
+    const candidates = [];
+    if (Number.isFinite(appSeg) && appSeg >= 5) candidates.push(Math.round(appSeg));
+    if (Number.isFinite(txSeg) && txSeg >= 1) candidates.push(Math.round(txSeg));
+    if (!candidates.length) return SIGHTING_POST_THROTTLE_MS;
+    return Math.max(...candidates) * 1000;
+  }, []);
+
+  const persistLinkedSighting = useCallback(
+    async (device) => {
+      // Match opaque requestDevice ids AND iBeacon uuid:major:minor for the same tag.
+      const bleId = resolveLinkedBleId(device, linkedIdsRef.current);
+      if (!bleId) {
+        unmatchedAdsRef.current += 1;
+        if (unmatchedAdsRef.current === 8) {
+          setTrackingStatus(
+            "Escaneo activo, pero los beacons cercanos no coinciden con los IDs vinculados. Re-vincula con «Escanear LE» para guardar el UUID:major:minor.",
+          );
+        }
+        return;
+      }
+
+      const now = Date.now();
+      const throttleMs = throttleMsForTag(bleId);
+      if (now - (lastPostRef.current[bleId] || 0) < throttleMs) return;
+
+      const gpsNow = trackingGpsRef.current;
+      const seenAt = device.seenAt || new Date().toISOString();
+      const hasGps =
+        typeof gpsNow?.lat === "number" && typeof gpsNow?.lng === "number";
+      const sightingPayload = {
+        bleId,
+        rssi: typeof device.rssi === "number" ? device.rssi : null,
+        lat: hasGps ? gpsNow.lat : null,
+        lng: hasGps ? gpsNow.lng : null,
+        accuracy: typeof gpsNow?.accuracy === "number" ? gpsNow.accuracy : null,
+        seenAt,
+        source: device.source || "leScan",
+        label: tagsByIdRef.current[bleId]?.label || null,
+        createEvent: !!eventosEnabledRef.current,
+      };
+
+      // Reserve the throttle slot only after a successful write so transient
+      // API failures can retry on the next advertisement.
+      lastPostRef.current[bleId] = now;
+
+      try {
+        const saved = await createBleSighting(sightingPayload);
+        unmatchedAdsRef.current = 0;
+        const lastSighting = {
+          bleId,
+          rssi: sightingPayload.rssi,
+          lat: sightingPayload.lat,
+          lng: sightingPayload.lng,
+          accuracy: sightingPayload.accuracy,
+          seenAt: saved?.seenAt || seenAt,
+          source: sightingPayload.source,
+        };
+        setTags((prev) =>
+          prev.map((t) => (t.bleId === bleId ? {...t, lastSighting} : t)),
+        );
+        onSightingPostedRef.current?.(lastSighting);
+        if (!hasGps) {
+          setTrackingStatus(
+            "Tag detectado, pero sin GPS del teléfono — permite ubicación para verlo en el mapa.",
+          );
+        } else {
+          setTrackingStatus(
+            "Seguimiento activo: posición reportada al detectar tags vinculados cerca.",
+          );
+        }
+      } catch (err) {
+        // Allow immediate retry on next ad for this tag.
+        delete lastPostRef.current[bleId];
+        console.warn("Presence sighting failed:", err);
+        setTrackingError(
+          err?.message || "No se pudo guardar la detección BLE. Reintentando…",
+        );
+      }
+    },
+    [throttleMsForTag],
+  );
+
+  const refreshTrackingGps = useCallback(async () => {
+    const result = await getPhoneGps();
+    if (result.error) {
+      setTrackingGps(null);
+      trackingGpsRef.current = null;
+      setTrackingStatus((prev) =>
+        prev ? `${prev.split(" · GPS")[0]} · GPS: ${result.error}` : `GPS: ${result.error}`,
+      );
+      return null;
+    }
+    setTrackingGps(result);
+    trackingGpsRef.current = result;
+    return result;
+  }, []);
+
+  const startPresenceGpsRefresh = useCallback(() => {
+    if (presenceGpsTimerRef.current) {
+      clearInterval(presenceGpsTimerRef.current);
+    }
+    const intervalMs = Math.max(5, Number(posicionIntervaloSegRef.current) || 30) * 1000;
+    presenceGpsTimerRef.current = setInterval(() => {
+      void refreshTrackingGps();
+    }, intervalMs);
+  }, [refreshTrackingGps]);
+
+  const startPresenceLeScan = useCallback(async ({fromUser = false} = {}) => {
+    if (useSessionScan) {
+      userStoppedRef.current = false;
+      setOptedOut(false);
+      setBlePresenceOptOut(bitacoraMongoId, false);
+      await sessionPresence.refreshTags?.();
+      const ok = await sessionPresence.start({fromUser});
+      setTrackingStatus(
+        ok
+          ? sessionPresence.status || "Detección BLE de sesión activa."
+          : sessionPresence.status ||
+              "Toca la pantalla o «Seguir ubicación» para activar la detección.",
+      );
+      setNeedsGesture(!!sessionPresence.needsGesture && !ok);
+      return ok;
+    }
+
+    if (!support.canLeScan) {
+      setNeedsGesture(false);
+      setTrackingError(
+        "Este navegador no soporta requestLEScan. Usa Chrome Android + HTTPS.",
+      );
+      return false;
+    }
+    if (presenceStartingRef.current) return false;
+    if (linkedIdsRef.current.size === 0) {
+      setTrackingStatus("Vincula al menos un tag para seguir ubicación.");
+      return false;
+    }
+
+    presenceStartingRef.current = true;
+    setTrackingError("");
+    unmatchedAdsRef.current = 0;
+    stopPresenceTracking();
+    stopScans();
+    try {
+      setTrackingStatus("Obteniendo GPS e iniciando escaneo…");
+      const gpsResult = await refreshTrackingGps();
+      const stop = await startLeScan((device) => {
+        void persistLinkedSighting(device);
+      });
+      stopPresenceRef.current = stop;
+      setTrackingMode("le");
+      setNeedsGesture(false);
+      userStoppedRef.current = false;
+      setOptedOut(false);
+      setBlePresenceOptOut(bitacoraMongoId, false);
+      startPresenceGpsRefresh();
+      setTrackingStatus(
+        gpsResult
+          ? "Seguimiento automático activo: reporta ubicación al detectar tags vinculados cerca."
+          : "Escaneo activo sin GPS. Permite ubicación del navegador o pulsa «Actualizar GPS».",
+      );
+      return true;
+    } catch (err) {
+      setTrackingMode("idle");
+      const msg =
+        err?.message ||
+        "No se pudo iniciar escaneo LE. Usa Chrome Android + HTTPS (requestLEScan).";
+      const needsTap =
+        !fromUser ||
+        /user gesture|Must be handling a user gesture|SecurityError|NotAllowedError/i.test(
+          `${err?.name || ""} ${msg}`,
+        );
+      setNeedsGesture(needsTap);
+      setTrackingError(needsTap ? "" : msg);
+      setTrackingStatus(
+        needsTap
+          ? "Chrome pide un toque para Bluetooth. Toca la pantalla o «Seguir ubicación»."
+          : "",
+      );
+      return false;
+    } finally {
+      presenceStartingRef.current = false;
+    }
+  }, [
+    bitacoraMongoId,
+    persistLinkedSighting,
+    refreshTrackingGps,
+    sessionPresence,
+    startPresenceGpsRefresh,
+    stopPresenceTracking,
+    stopScans,
+    support.canLeScan,
+    useSessionScan,
+  ]);
+
+  startPresenceLeScanRef.current = startPresenceLeScan;
+
+  const stopPresenceTrackingUser = useCallback(() => {
+    userStoppedRef.current = true;
+    setOptedOut(true);
+    setBlePresenceOptOut(bitacoraMongoId, true);
+    setNeedsGesture(false);
+    if (useSessionScan) {
+      sessionPresence.stop();
+      setTrackingStatus("Detección BLE de sesión detenida.");
+    } else {
+      stopPresenceTracking();
+      setTrackingStatus("Seguimiento detenido (no se reanudará solo en esta sesión).");
+    }
+    setTrackingError("");
+  }, [bitacoraMongoId, sessionPresence, stopPresenceTracking, useSessionScan]);
+
+  // Pause Bluetooth while the link modal runs; session scan resumes afterward.
+  const pausedByModalRef = useRef(false);
+  const sessionPause = sessionPresence.pause;
+  const sessionResume = sessionPresence.resume;
+  const sessionMode = sessionPresence.mode;
+  useEffect(() => {
+    if (showModal) {
+      if (useSessionScan && sessionMode === "le") {
+        pausedByModalRef.current = true;
+        sessionPause();
+        setTrackingStatus("Seguimiento de sesión pausado mientras vinculas un tag.");
+      } else if (stopPresenceRef.current) {
+        pausedByModalRef.current = true;
+        stopPresenceTracking();
+        setTrackingStatus("Seguimiento pausado mientras vinculas un tag.");
+      }
+      return undefined;
+    }
+    if (pausedByModalRef.current) {
+      pausedByModalRef.current = false;
+      if (useSessionScan) {
+        sessionResume();
+        setTrackingStatus("Reanudando detección BLE de sesión…");
+      } else if (tags.length > 0 && !userStoppedRef.current && support.canLeScan) {
+        void startPresenceLeScanRef.current?.({fromUser: false}).then((ok) => {
+          if (!ok) {
+            setTrackingStatus(
+              "Seguimiento listo: toca la pantalla o «Seguir ubicación» para reanudar.",
+            );
+          }
+        });
+      }
+    }
+    return undefined;
+  }, [
+    showModal,
+    stopPresenceTracking,
+    tags.length,
+    support.canLeScan,
+    useSessionScan,
+    sessionMode,
+    sessionPause,
+    sessionResume,
+  ]);
+
+  // Local auto-scan only when session provider is absent (fallback).
+  useEffect(() => {
+    if (useSessionScan) return undefined;
+    if (tags.length === 0 && trackingMode !== "idle") {
+      stopPresenceTracking();
+      setNeedsGesture(false);
+      setTrackingStatus("");
+      setTrackingError("");
+    }
+    return undefined;
+  }, [useSessionScan, tags.length, trackingMode, stopPresenceTracking]);
+
+  useEffect(() => {
+    if (useSessionScan) return undefined;
+    if (loading || showModal) return undefined;
+    if (!support.canLeScan || tags.length === 0) return undefined;
+    if (userStoppedRef.current) return undefined;
+    if (stopPresenceRef.current || presenceStartingRef.current) return undefined;
+    void startPresenceLeScanRef.current?.({fromUser: false});
+    return undefined;
+  }, [useSessionScan, loading, tags.length, showModal, support.canLeScan, bitacoraMongoId]);
+
+  useEffect(() => {
+    if (useSessionScan) return undefined;
+    if (!support.canLeScan || tags.length === 0 || showModal) return undefined;
+    if (userStoppedRef.current) return undefined;
+    if (trackingMode === "le") return undefined;
+
+    const onGesture = () => {
+      if (userStoppedRef.current || presenceStartingRef.current) return;
+      if (stopPresenceRef.current) return;
+      void startPresenceLeScanRef.current?.({fromUser: true});
+    };
+
+    document.addEventListener("pointerdown", onGesture, true);
+    document.addEventListener("keydown", onGesture, true);
+    return () => {
+      document.removeEventListener("pointerdown", onGesture, true);
+      document.removeEventListener("keydown", onGesture, true);
+    };
+  }, [useSessionScan, support.canLeScan, tags.length, showModal, trackingMode, needsGesture]);
+
+  useEffect(() => {
+    if (useSessionScan) return undefined;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (userStoppedRef.current || showModal) return;
+      if (!support.canLeScan || linkedIdsRef.current.size === 0) return;
+      if (stopPresenceRef.current || presenceStartingRef.current) return;
+      void startPresenceLeScanRef.current?.({fromUser: false});
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onVisible);
+    };
+  }, [useSessionScan, support.canLeScan, showModal, bitacoraMongoId]);
+
+  // Mirror session status into the bitácora panel copy.
+  useEffect(() => {
+    if (!useSessionScan) return;
+    if (sessionPresence.status) setTrackingStatus(sessionPresence.status);
+    if (sessionPresence.error) setTrackingError(sessionPresence.error);
+    else setTrackingError("");
+    setNeedsGesture(!!sessionPresence.needsGesture && sessionPresence.mode !== "le");
+  }, [
+    useSessionScan,
+    sessionPresence.status,
+    sessionPresence.error,
+    sessionPresence.needsGesture,
+    sessionPresence.mode,
+  ]);
 
   const transporteOptions = useMemo(() => {
     const list = context?.transportes || [];
@@ -236,25 +712,11 @@ const BitacoraBlePanel = ({
     } catch (err) {
       setModalError(
         err?.message ||
-          "Escaneo LE no disponible. Usa «Detectar tag» (Chrome Android) o Simular.",
+          "Escaneo LE no disponible. Usa «Detectar tag» (Chrome Android).",
       );
       setModalStatus("");
       setScanMode("idle");
     }
-  };
-
-  const handleStartMock = () => {
-    setModalError("");
-    stopScans();
-    setScanMode("mock");
-    const intervalMs = Math.max(5, Number(posicionIntervaloSeg) || 30) * 1000;
-    setModalStatus(
-      `Simulación activa (cada ${Math.round(intervalMs / 1000)} s) — elige un tag mock de la lista.`,
-    );
-    void handleRefreshGps();
-    const tick = () => ingestNearby(createMockScanTick());
-    tick();
-    mockTimerRef.current = setInterval(tick, intervalMs);
   };
 
   const handleSelectDetected = (device) => {
@@ -329,28 +791,85 @@ const BitacoraBlePanel = ({
 
       await linkBleTagToBitacora(bitacoraMongoId, payload);
 
-      // Position/presence report — always allowed when BLE is enabled for the client.
-      // Bitácora event generation from BLE is gated by eventosEnabled (client config).
-      if (mode === "detect" && (detectedDevice || gps)) {
+      // Always try to seed a presence/location sighting on link (any mode).
+      // Continuous tracking auto-starts after link when LE scan is available.
+      let gpsForSighting = gps;
+      if (!gpsForSighting || typeof gpsForSighting.lat !== "number") {
         try {
-          await createBleSighting({
-            bleId,
-            rssi: detectedDevice?.rssi ?? null,
-            lat: gps?.lat ?? null,
-            lng: gps?.lng ?? null,
-            accuracy: gps?.accuracy ?? null,
-            seenAt: detectedDevice?.seenAt || new Date().toISOString(),
-            source: detectedDevice?.source || "phone",
-            label: payloadLabel,
-            createEvent: !!eventosEnabled,
-          });
-        } catch (sightErr) {
-          console.warn("Sighting save failed after link:", sightErr);
+          gpsForSighting = (await handleRefreshGps()) || gpsForSighting;
+        } catch {
+          /* keep prior gps */
         }
       }
+      let sightingSaved = false;
+      let bleEventCreated = false;
+      try {
+        const saved = await createBleSighting({
+          bleId,
+          rssi: detectedDevice?.rssi ?? null,
+          lat: typeof gpsForSighting?.lat === "number" ? gpsForSighting.lat : null,
+          lng: typeof gpsForSighting?.lng === "number" ? gpsForSighting.lng : null,
+          accuracy:
+            typeof gpsForSighting?.accuracy === "number" ? gpsForSighting.accuracy : null,
+          seenAt: detectedDevice?.seenAt || new Date().toISOString(),
+          source: detectedDevice?.source || "phone",
+          label: payloadLabel,
+          createEvent: !!eventosEnabled,
+        });
+        sightingSaved = true;
+        bleEventCreated = !!saved?.bleEventCreated;
+      } catch (sightErr) {
+        console.warn("Sighting save failed after link:", sightErr);
+        setTrackingError(
+          sightErr?.message ||
+            "Tag vinculado, pero no se pudo guardar la detección/posición en la base de datos.",
+        );
+      }
+
+      const linkedWithOpaqueOnly =
+        mode === "detect" &&
+        detectedDevice &&
+        !detectedDevice.ibeacon &&
+        detectedDevice.source === "requestDevice";
 
       closeModal();
+      userStoppedRef.current = false;
+      setOptedOut(false);
+      setBlePresenceOptOut(bitacoraMongoId, false);
       await load();
+      if (useSessionScan) {
+        await sessionPresence.refreshTags?.();
+      }
+      const parts = ["Tag vinculado."];
+      if (sightingSaved) {
+        parts.push(
+          typeof gpsForSighting?.lat === "number"
+            ? "Posición inicial guardada en DB."
+            : "Detección guardada (sin GPS — permite ubicación para el mapa).",
+        );
+      }
+      if (bleEventCreated) parts.push("Evento de bitácora creado.");
+      else if (eventosEnabled && sightingSaved && typeof gpsForSighting?.lat === "number") {
+        parts.push("Evento BLE no creado (dedupe o configuración).");
+      }
+      if (linkedWithOpaqueOnly) {
+        parts.push(
+          "Si el seguimiento no detecta el tag, re-vincula con «Escanear LE».",
+        );
+      }
+      const started = support.canLeScan
+        ? await startPresenceLeScanRef.current?.({fromUser: true})
+        : false;
+      if (started) {
+        parts.push(
+          useSessionScan
+            ? "Detección BLE de sesión iniciada (cualquier página de Intacsep)."
+            : "Seguimiento automático iniciado.",
+        );
+      } else if (support.canLeScan) {
+        parts.push("Toca la pantalla o «Seguir ubicación» para iniciar el escaneo.");
+      }
+      setTrackingStatus(parts.join(" "));
     } catch (err) {
       setModalError(err?.message || "No se pudo vincular el tag.");
     } finally {
@@ -426,6 +945,14 @@ const BitacoraBlePanel = ({
               <strong>{eventosEnabled ? "activados" : "desactivados"}</strong>
               {" "}(configuración del cliente).
             </p>
+            <p className="text-muted small mb-0 mt-2">
+              El tag <strong>no tiene GPS propio</strong>: la ubicación guardada es el{" "}
+              <strong>GPS del teléfono</strong> cuando detecta el beacon cerca.
+              Con sesión iniciada, Intacsep intenta detectar tags vinculados en{" "}
+              <strong>cualquier página</strong> (Chrome puede pedir un toque). Mantén el
+              teléfono <strong>desbloqueado</strong>; al bloquear o cerrar el sitio el escaneo
+              puede parar.
+            </p>
           </div>
         </div>
       )}
@@ -433,6 +960,110 @@ const BitacoraBlePanel = ({
       {error && (
         <div className="alert alert-danger py-2" role="alert">
           {error}
+        </div>
+      )}
+
+      {tags.length > 0 && (
+        <div className="modern-card mb-3">
+          <div className="card-header-modern d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <h5 className="fw-bold mb-0">Seguimiento de ubicación</h5>
+            <CellBadge
+              label={
+                (useSessionScan ? sessionPresence.mode : trackingMode) === "le"
+                  ? useSessionScan
+                    ? "Sesión escaneando"
+                    : "Escaneando"
+                  : "Detenido"
+              }
+              variant={
+                (useSessionScan ? sessionPresence.mode : trackingMode) === "idle"
+                  ? "gray"
+                  : "blue"
+              }
+            />
+          </div>
+          <div className="card-body-modern">
+            <p className="small text-muted mb-3">
+              Permite GPS y acerca el teléfono a los tags vinculados. Chrome Android + HTTPS.
+              {useSessionScan
+                ? " La detección corre en toda la sesión Intacsep (no solo esta bitácora)."
+                : " Puedes cambiar de pestaña dentro de esta bitácora sin detener el seguimiento."}{" "}
+              Si Chrome bloquea el autoinicio, un toque en la pantalla lo reanuda.
+            </p>
+            {!support.canLeScan && (
+              <div className="alert alert-warning py-2 small" role="alert">
+                Este navegador no soporta <code>requestLEScan</code>. El seguimiento
+                solo funciona en Chrome Android con HTTPS (no iOS / escritorio).
+              </div>
+            )}
+            {(useSessionScan ? sessionPresence.needsGesture : needsGesture) &&
+              support.canLeScan &&
+              (useSessionScan ? sessionPresence.mode : trackingMode) === "idle" && (
+              <div className="alert alert-info py-2 small" role="status">
+                Toca <strong>Seguir ubicación</strong> (o cualquier parte de la página) para
+                activar el escaneo BLE — Chrome lo exige una vez.
+              </div>
+            )}
+            <div className="d-flex flex-wrap gap-2 mb-2">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  userStoppedRef.current = false;
+                  setOptedOut(false);
+                  setBlePresenceOptOut(bitacoraMongoId, false);
+                  void startPresenceLeScan({fromUser: true});
+                }}
+                disabled={
+                  !support.canLeScan ||
+                  showModal ||
+                  (useSessionScan
+                    ? sessionPresence.mode === "le"
+                    : trackingMode === "le" || tags.length === 0)
+                }
+                title={
+                  support.canLeScan
+                    ? "Escanea beacons vinculados y reporta GPS del teléfono"
+                    : "requestLEScan no disponible (usa Chrome Android + HTTPS)"
+                }
+              >
+                <i className="fa fa-map-marker me-1" />
+                Seguir ubicación
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-secondary"
+                onClick={() => stopPresenceTrackingUser()}
+                disabled={
+                  useSessionScan
+                    ? sessionPresence.mode === "idle" && !sessionPresence.needsGesture
+                    : trackingMode === "idle" && !needsGesture
+                }
+              >
+                Detener
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline-secondary"
+                onClick={() => void refreshTrackingGps()}
+                disabled={
+                  useSessionScan
+                    ? sessionPresence.mode === "idle"
+                    : trackingMode === "idle"
+                }
+              >
+                Actualizar GPS
+              </button>
+            </div>
+            {(trackingError || trackingStatus) && (
+              <div className={`small mb-0 ${trackingError ? "text-danger" : "text-muted"}`}>
+                {trackingError || trackingStatus}
+                {trackingGps && !trackingError
+                  ? ` · GPS ${formatCoords(trackingGps.lat, trackingGps.lng)}`
+                  : ""}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -447,6 +1078,7 @@ const BitacoraBlePanel = ({
                 <tr>
                   <th>Etiqueta</th>
                   <th>ID tag</th>
+                  <th>Transmisión</th>
                   <th>Transporte</th>
                   <th>Última detección</th>
                   <th>RSSI / GPS</th>
@@ -456,7 +1088,7 @@ const BitacoraBlePanel = ({
               <tbody>
                 {tags.length === 0 ? (
                   <tr>
-                    <td colSpan={canEdit ? 6 : 5} className="text-center text-muted py-4">
+                    <td colSpan={canEdit ? 7 : 6} className="text-center text-muted py-4">
                       No hay tags vinculados.
                       {canEdit && " Usa «Nuevo» en el encabezado para detectar o vincular."}
                     </td>
@@ -477,6 +1109,9 @@ const BitacoraBlePanel = ({
                         </td>
                         <td>
                           <code className="small">{t.bleId}</code>
+                        </td>
+                        <td>
+                          {t.txIntervalSeg != null ? `${t.txIntervalSeg} s` : "—"}
                         </td>
                         <td>
                           {tr ? (
@@ -599,14 +1234,6 @@ const BitacoraBlePanel = ({
               <button
                 type="button"
                 className="btn btn-outline-secondary"
-                onClick={handleStartMock}
-                disabled={scanMode === "mock"}
-              >
-                Simular
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
                 onClick={stopScans}
                 disabled={scanMode === "idle"}
               >
@@ -621,9 +1248,7 @@ const BitacoraBlePanel = ({
                     ? "Sin Web Bluetooth"
                     : scanMode === "le"
                       ? "Escaneando"
-                      : scanMode === "mock"
-                        ? "Simulando"
-                        : "Listo"
+                      : "Listo"
                 }
                 variant={!support.hasApi ? "red" : scanMode === "idle" ? "gray" : "blue"}
               />

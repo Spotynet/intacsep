@@ -48,6 +48,9 @@ const TransporteSchema = new mongoose.Schema(
       duracion: { type: String, default: "" },
       velocidad: { type: String, default: "" },
       coordenadas: { type: String, default: "" },
+      // Provenance when the operator seeds the event from a BLE sighting.
+      fuente_ble: { type: String, default: null },
+      folio_ble: { type: String, default: null },
     },
   },
   { timestamps: true }

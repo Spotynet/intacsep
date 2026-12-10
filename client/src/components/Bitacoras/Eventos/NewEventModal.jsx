@@ -146,26 +146,23 @@ const NewEventModal = ({
   const applyBlePositionToTransportes = (tag, list) => {
     const registro = buildRegistroFromBleTag(tag);
     if (!registro || !list?.length) return list || [];
+    // Apply BLE coords to every gpsData slot so other Wialon units on the
+    // same transporte cannot leave their live positions in the saved event.
     return list.map((t) => ({
       ...t,
       registro: {
         ...(t.registro || {}),
         ...registro,
       },
-      // Keep gpsData in sync with first slot when present (event payload uses both).
       gpsData:
         t.gpsData?.length > 0
-          ? t.gpsData.map((g, idx) =>
-              idx === 0
-                ? {
-                    ...g,
-                    data: {
-                      ...(g.data || {}),
-                      ...registro,
-                    },
-                  }
-                : g,
-            )
+          ? t.gpsData.map((g) => ({
+              ...g,
+              data: {
+                ...(g.data || {}),
+                ...registro,
+              },
+            }))
           : t.gpsData,
     }));
   };
@@ -207,8 +204,9 @@ const NewEventModal = ({
         setBitacora(targetBitacora);
         setTransportes(targetTransportes);
 
-        // Pre-select unit if provided; otherwise, when opening from a BLE
-        // map marker, auto-pick the first transporte still open for events.
+        // Pre-select the linked transporte when provided (BLE seed or explicit id).
+        // Never fall back to openTransportes[0] — that picks the wrong unit in
+        // multi-transporte bitácoras.
         const cierreEventos =
           targetBitacora?.eventos?.filter(
             (evento) => evento.nombre?.toLowerCase() === "cierre de servicio",
@@ -219,16 +217,27 @@ const NewEventModal = ({
               (ev.transportes || []).some((t) => tMatch(t, transporte)),
             ),
         );
-        const match = initialTransporteId
-          ? openTransportes.find((t) => String(t.id) === String(initialTransporteId))
-          : initialBlePosition?.bleId
-            ? openTransportes[0]
-            : null;
+        const linkedId =
+          initialTransporteId ||
+          initialBlePosition?.transporteId ||
+          initialBlePosition?.transporteInternalId ||
+          null;
+        const matchLinked = (t, id) =>
+          String(t.id) === String(id) ||
+          (t.internalId != null && String(t.internalId) === String(id));
+        const match = linkedId
+          ? openTransportes.find((t) => matchLinked(t, linkedId))
+          : null;
         if (match) {
+          const bleSeed =
+            initialBlePosition?.bleId && initialBlePosition.lat != null
+              ? initialBlePosition
+              : null;
           setTimeout(() => {
             handleCheckboxChange(
               {target: {value: String(match.id), checked: true}},
               targetBitacora,
+              bleSeed,
             );
             setOpenTransportId(match.internalId || match.id);
           }, 100);
@@ -329,7 +338,16 @@ const NewEventModal = ({
     return await Promise.all(gpsDataPromises);
   };
 
-  const handleCheckboxChange = async (e, manualBitacora = null) => {
+  const resolveSelectedBleTag = (override) => {
+    if (override !== undefined) return override;
+    if (!selectedBleId) return null;
+    return (
+      (bleTags || []).find((t) => t.bleId === selectedBleId) ||
+      (initialBlePosition?.bleId === selectedBleId ? initialBlePosition : null)
+    );
+  };
+
+  const handleCheckboxChange = async (e, manualBitacora = null, bleTagOverride = undefined) => {
     const {value, checked} = e.target;
     const transporteId = value;
 
@@ -392,10 +410,9 @@ const NewEventModal = ({
       updatedTransportes = updatedTransportes.filter((t) => !tMatch(t, transporteCopy));
     }
 
-    const bleTag =
-      selectedBleId &&
-      ((bleTags || []).find((t) => t.bleId === selectedBleId) ||
-        (initialBlePosition?.bleId === selectedBleId ? initialBlePosition : null));
+    // bleTagOverride (e.g. initialBlePosition from map seed) avoids the race
+    // where selectedBleId is still null in the auto-select setTimeout closure.
+    const bleTag = resolveSelectedBleTag(bleTagOverride);
     const withBle = bleTag
       ? applyBlePositionToTransportes(bleTag, updatedTransportes)
       : updatedTransportes;

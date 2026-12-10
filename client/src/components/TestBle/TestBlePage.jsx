@@ -15,7 +15,6 @@ import {
   upsertBleTag,
 } from "../../utils/api";
 import {
-  createMockScanTick,
   getBluetoothSupport,
   getPhoneGps,
   pickBluetoothDevice,
@@ -64,7 +63,7 @@ const TestBlePage = () => {
   const [nearby, setNearby] = useState({});
   const [gps, setGps] = useState(null);
   const [gpsError, setGpsError] = useState(null);
-  const [scanMode, setScanMode] = useState("idle"); // idle | le | mock
+  const [scanMode, setScanMode] = useState("idle"); // idle | le
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -75,7 +74,6 @@ const TestBlePage = () => {
   const [manualBleId, setManualBleId] = useState("");
 
   const stopScanRef = useRef(null);
-  const mockTimerRef = useRef(null);
   const gpsRef = useRef(null);
   const registryRef = useRef(registry);
   const lastPostRef = useRef({});
@@ -151,10 +149,6 @@ const TestBlePage = () => {
     if (stopScanRef.current) {
       stopScanRef.current();
       stopScanRef.current = null;
-    }
-    if (mockTimerRef.current) {
-      clearInterval(mockTimerRef.current);
-      mockTimerRef.current = null;
     }
     setScanMode("idle");
   };
@@ -262,22 +256,11 @@ const TestBlePage = () => {
     } catch (err) {
       setErrorMsg(
         err?.message ||
-          "Escaneo LE no disponible. Usa «Elegir dispositivo» o «Simular» (Chrome Android recomendado).",
+          "Escaneo LE no disponible. Usa «Elegir dispositivo» (Chrome Android recomendado).",
       );
       setStatusMsg("");
       setScanMode("idle");
     }
-  };
-
-  const handleStartMock = async () => {
-    setErrorMsg("");
-    stopAllScans();
-    setStatusMsg("Simulación activa (tags mock) — detecciones se guardan en DB.");
-    setScanMode("mock");
-    if (!gps) await handleRefreshGps();
-    const tick = () => ingestDevices(createMockScanTick());
-    tick();
-    mockTimerRef.current = setInterval(tick, 2500);
   };
 
   const handleStopScan = () => {
@@ -344,7 +327,7 @@ const TestBlePage = () => {
   const handleClearSightings = async () => {
     setErrorMsg("");
     try {
-      await clearBleSightings();
+      await clearBleSightings({ all: true });
       setSightings([]);
       lastPostRef.current = {};
       setStatusMsg("Historial de detecciones borrado en DB.");
@@ -373,8 +356,8 @@ const TestBlePage = () => {
                 al registrar se guarda en MongoDB. Las detecciones de tags registrados también
                 se persisten (máx. 1 write / tag / 5 s).{" "}
                 <span className="text-muted">
-                  Escaneo real: Chrome Android + HTTPS. Reinicia el server si acabas de desplegar
-                  las rutas nuevas.
+                  Escaneo real: Chrome Android + HTTPS, pestaña abierta y teléfono desbloqueado.
+                  El tag solo emite BLE; la ubicación es el GPS del teléfono.
                 </span>
               </div>
 
@@ -392,13 +375,7 @@ const TestBlePage = () => {
                   variant={loadingDb ? "yellow" : "green"}
                 />
                 <CellBadge
-                  label={
-                    scanMode === "idle"
-                      ? "Escaneo off"
-                      : scanMode === "mock"
-                        ? "Simulando"
-                        : "Escaneando"
-                  }
+                  label={scanMode === "idle" ? "Escaneo off" : "Escaneando"}
                   variant={scanMode === "idle" ? "gray" : "blue"}
                 />
               </div>
@@ -430,14 +407,6 @@ const TestBlePage = () => {
                       disabled={!support.canLeScan || scanMode === "le"}
                     >
                       Escanear LE
-                    </button>
-                    <button
-                      type="button"
-                      className="ble-btn"
-                      onClick={handleStartMock}
-                      disabled={scanMode === "mock"}
-                    >
-                      Simular
                     </button>
                     <button
                       type="button"
@@ -476,7 +445,7 @@ const TestBlePage = () => {
                       {nearbyList.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="ble-test__empty">
-                            Sin dispositivos aún. Acerca un tag y escanea, o usa Simular.
+                            Sin dispositivos aún. Acerca un tag y escanea.
                           </td>
                         </tr>
                       ) : (

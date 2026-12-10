@@ -361,12 +361,13 @@ const ClientsPage = () => {
                       </label>
                     </div>
                     <div className="form-text mb-3">
-                      Si está desactivado, el cliente puede usar tags BLE sin generar eventos en la bitácora.
+                      Guarda eventos de bitácora al detectar el tag (con GPS), con un intervalo
+                      mínimo para no saturar la bitácora. También habilita registrar desde el mapa.
                     </div>
                   </div>
                   <div className="col-md-6">
                     <label htmlFor="ble_posicionIntervaloSeg" className="form-label">
-                      Intervalo de posición (segundos)
+                      Intervalo de reporte en app (segundos)
                     </label>
                     <input
                       type="number"
@@ -379,7 +380,9 @@ const ClientsPage = () => {
                       onChange={handleBleChange}
                     />
                     <div className="form-text">
-                      Cada cuánto buscar / reportar la posición del tag (mín. 5 s).
+                      No programa el beacon; controla cada cuánto Intacsep guarda/consulta posición
+                      (mín. 5 s). El intervalo de transmisión del hardware se define por tag en
+                      Inventario BLE.
                     </div>
                   </div>
                 </>

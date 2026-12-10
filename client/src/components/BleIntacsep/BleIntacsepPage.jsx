@@ -17,18 +17,26 @@ import {
   upsertBleTag,
 } from "../../utils/api";
 import {
-  createMockScanTick,
   getBluetoothSupport,
   getPhoneGps,
   pickBluetoothDevice,
+  resolveLinkedBleId,
   startLeScan,
 } from "./bleScan";
+import {canAttemptBleProgram, programBleTxInterval} from "./bleProgram";
 
 const NEAR_RSSI = -70;
 const SIGHTING_TTL_MS = 2 * 60 * 1000;
 /** Min gap between DB writes per tag during continuous scan. */
 const SIGHTING_POST_THROTTLE_MS = 5000;
 const PERM_KEY = "ble_intacsep";
+
+const TX_STATUS_LABEL = {
+  unknown: "Sin definir",
+  configured: "Configurado",
+  programmed_gatt: "Programado GATT",
+  programmed_manual: "Programado HC Connect",
+};
 
 const formatTime = (iso) => {
   if (!iso) return "—";
@@ -70,7 +78,7 @@ const BleIntacsepPage = () => {
   const [nearby, setNearby] = useState({});
   const [gps, setGps] = useState(null);
   const [gpsError, setGpsError] = useState(null);
-  const [scanMode, setScanMode] = useState("idle"); // idle | le | mock
+  const [scanMode, setScanMode] = useState("idle"); // idle | le
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -78,10 +86,11 @@ const BleIntacsepPage = () => {
   const [label, setLabel] = useState("");
   const [folioBle, setFolioBle] = useState("");
   const [cliente, setCliente] = useState("");
+  const [txIntervalSeg, setTxIntervalSeg] = useState("");
   const [manualBleId, setManualBleId] = useState("");
+  const [programmingBleId, setProgrammingBleId] = useState(null);
 
   const stopScanRef = useRef(null);
-  const mockTimerRef = useRef(null);
   const gpsRef = useRef(null);
   const registryRef = useRef(registry);
   const clientsByNameRef = useRef({});
@@ -116,9 +125,12 @@ const BleIntacsepPage = () => {
   }, [bleClients, cliente]);
 
   const clientsByName = useMemo(() => {
+    // Tags store cliente uppercased; match case-insensitively for throttle / eventos.
     const map = {};
     for (const c of clients) {
-      if (c.razon_social) map[c.razon_social] = c;
+      if (!c.razon_social) continue;
+      map[c.razon_social] = c;
+      map[String(c.razon_social).trim().toUpperCase()] = c;
     }
     return map;
   }, [clients]);
@@ -215,19 +227,20 @@ const BleIntacsepPage = () => {
       stopScanRef.current();
       stopScanRef.current = null;
     }
-    if (mockTimerRef.current) {
-      clearInterval(mockTimerRef.current);
-      mockTimerRef.current = null;
-    }
     setScanMode("idle");
   };
 
   const throttleMsForTag = (bleId) => {
     const tag = registryRef.current.find((t) => t.bleId === bleId);
     const clientCfg = tag?.cliente ? clientsByNameRef.current[tag.cliente]?.ble : null;
-    const intervalo = Number(clientCfg?.posicionIntervaloSeg);
-    if (Number.isFinite(intervalo) && intervalo >= 5) return Math.round(intervalo) * 1000;
-    return SIGHTING_POST_THROTTLE_MS;
+    const appSeg = Number(clientCfg?.posicionIntervaloSeg);
+    const txSeg = Number(tag?.txIntervalSeg);
+    const candidates = [];
+    if (Number.isFinite(appSeg) && appSeg >= 5) candidates.push(Math.round(appSeg));
+    if (Number.isFinite(txSeg) && txSeg >= 1) candidates.push(Math.round(txSeg));
+    if (!candidates.length) return SIGHTING_POST_THROTTLE_MS;
+    // Do not report faster than the tag is expected to advertise (or app report cadence).
+    return Math.max(...candidates) * 1000;
   };
 
   const persistSighting = async (sighting) => {
@@ -254,6 +267,7 @@ const BleIntacsepPage = () => {
         return [normalized, ...withoutOptimistic].slice(0, 100);
       });
     } catch (err) {
+      delete lastPostRef.current[key];
       console.error("BLE sighting save failed:", err);
       setErrorMsg(err?.message || "Error al guardar detección en DB.");
     }
@@ -261,24 +275,25 @@ const BleIntacsepPage = () => {
 
   const ingestDevices = (devices, {recordSightings = true} = {}) => {
     const nowIso = new Date().toISOString();
+    const registeredIds = new Set(registryRef.current.map((t) => t.bleId));
+
     setNearby((prev) => {
       const next = {...prev};
       for (const d of devices) {
-        next[d.bleId] = {...d, seenAt: d.seenAt || nowIso};
+        const linkedId = resolveLinkedBleId(d, registeredIds) || d.bleId;
+        next[linkedId] = {...d, bleId: linkedId, seenAt: d.seenAt || nowIso};
       }
       return next;
     });
 
     if (!recordSightings) return;
 
-    const registered = {};
-    for (const t of registryRef.current) registered[t.bleId] = true;
-
     const currentGps = gpsRef.current;
     for (const d of devices) {
-      if (!registered[d.bleId]) continue;
+      const bleId = resolveLinkedBleId(d, registeredIds);
+      if (!bleId) continue;
       const sighting = {
-        bleId: d.bleId,
+        bleId,
         rssi: d.rssi,
         lat: currentGps?.lat ?? null,
         lng: currentGps?.lng ?? null,
@@ -336,25 +351,11 @@ const BleIntacsepPage = () => {
     } catch (err) {
       setErrorMsg(
         err?.message ||
-          "Escaneo LE no disponible. Usa «Elegir dispositivo» o «Simular» (Chrome Android recomendado).",
+          "Escaneo LE no disponible. Usa «Elegir dispositivo» (Chrome Android recomendado).",
       );
       setStatusMsg("");
       setScanMode("idle");
     }
-  };
-
-  const handleStartMock = async () => {
-    setErrorMsg("");
-    stopAllScans();
-    const intervalMs = Math.max(5, selectedClientBle.posicionIntervaloSeg || 30) * 1000;
-    setStatusMsg(
-      `Simulación activa cada ${Math.round(intervalMs / 1000)} s (tags mock) — detecciones se guardan en DB.`,
-    );
-    setScanMode("mock");
-    if (!gps) await handleRefreshGps();
-    const tick = () => ingestDevices(createMockScanTick());
-    tick();
-    mockTimerRef.current = setInterval(tick, intervalMs);
   };
 
   const handleStopScan = () => {
@@ -395,6 +396,15 @@ const BleIntacsepPage = () => {
       setErrorMsg("El cliente seleccionado no tiene BLE activado.");
       return;
     }
+    let parsedTx = null;
+    if (String(txIntervalSeg).trim() !== "") {
+      const n = Number(txIntervalSeg);
+      if (!Number.isFinite(n) || n < 1 || n > 60) {
+        setErrorMsg("Intervalo de transmisión debe ser entre 1 y 60 segundos.");
+        return;
+      }
+      parsedTx = Math.round(n);
+    }
     try {
       setStatusMsg("Guardando tag en inventario…");
       const saved = await upsertBleTag({
@@ -404,6 +414,8 @@ const BleIntacsepPage = () => {
         cliente: norm(clientDoc.razon_social || cliente),
         clienteId: clientDoc?._id || null,
         name: nearbyHit?.name || null,
+        txIntervalSeg: parsedTx,
+        txIntervalStatus: parsedTx != null ? "configured" : "unknown",
       });
       const normalized = normalizeTag(saved);
       setRegistry((prev) => {
@@ -414,11 +426,115 @@ const BleIntacsepPage = () => {
       setLabel("");
       setFolioBle("");
       setCliente("");
+      setTxIntervalSeg("");
       setManualBleId("");
       setSelectedBleId("");
     } catch (err) {
       setErrorMsg(err?.message || "Error al registrar tag.");
       setStatusMsg("");
+    }
+  };
+
+  const patchTagInRegistry = (saved) => {
+    const normalized = normalizeTag(saved);
+    setRegistry((prev) => {
+      const rest = prev.filter((t) => t.bleId !== normalized.bleId);
+      return [normalized, ...rest];
+    });
+    return normalized;
+  };
+
+  const handleMarkProgrammedManual = async (tag) => {
+    setErrorMsg("");
+    if (!canRegister) {
+      setErrorMsg("No tienes permiso para actualizar tags BLE.");
+      return;
+    }
+    const interval = Number(tag.txIntervalSeg);
+    if (!Number.isFinite(interval) || interval < 1) {
+      setErrorMsg("Define primero el intervalo de transmisión (1–60 s) en el tag.");
+      return;
+    }
+    try {
+      setStatusMsg(`Marcando «${tag.label}» como programado en HC Connect…`);
+      const saved = await upsertBleTag({
+        bleId: tag.bleId,
+        label: tag.label,
+        placa: tag.placa || null,
+        cliente: tag.cliente,
+        clienteId: tag.clienteId || null,
+        name: tag.name || null,
+        txIntervalSeg: Math.round(interval),
+        txIntervalStatus: "programmed_manual",
+        txIntervalLastError: null,
+      });
+      patchTagInRegistry(saved);
+      setStatusMsg(`Intervalo ${Math.round(interval)} s marcado como programado (HC Connect).`);
+    } catch (err) {
+      setErrorMsg(err?.message || "No se pudo actualizar el estado de programación.");
+      setStatusMsg("");
+    }
+  };
+
+  const handleProgramOnDevice = async (tag) => {
+    setErrorMsg("");
+    if (!canRegister) {
+      setErrorMsg("No tienes permiso para programar tags BLE.");
+      return;
+    }
+    const interval = Number(tag.txIntervalSeg);
+    if (!Number.isFinite(interval) || interval < 1 || interval > 60) {
+      setErrorMsg("El tag necesita un intervalo de transmisión entre 1 y 60 s.");
+      return;
+    }
+    if (!canAttemptBleProgram()) {
+      setErrorMsg("Web Bluetooth no disponible. Usa HC Connect y «Marcar programado».");
+      return;
+    }
+    setProgrammingBleId(tag.bleId);
+    setStatusMsg(`Conectando a «${tag.label}» para programar ${Math.round(interval)} s…`);
+    try {
+      const result = await programBleTxInterval(interval);
+      if (result.ok) {
+        const saved = await upsertBleTag({
+          bleId: tag.bleId,
+          label: tag.label,
+          placa: tag.placa || null,
+          cliente: tag.cliente,
+          clienteId: tag.clienteId || null,
+          name: tag.name || result.deviceName || null,
+          txIntervalSeg: result.intervalSeg ?? Math.round(interval),
+          txIntervalStatus: "programmed_gatt",
+          txIntervalLastError: null,
+        });
+        patchTagInRegistry(saved);
+        setStatusMsg(
+          `Programado por GATT (${result.method}): ${result.intervalSeg ?? interval} s.`,
+        );
+      } else {
+        const saved = await upsertBleTag({
+          bleId: tag.bleId,
+          label: tag.label,
+          placa: tag.placa || null,
+          cliente: tag.cliente,
+          clienteId: tag.clienteId || null,
+          name: tag.name || null,
+          txIntervalSeg: Math.round(interval),
+          txIntervalStatus: tag.txIntervalStatus === "programmed_gatt" ? "programmed_gatt" : "configured",
+          txIntervalLastError: result.error || "GATT program failed",
+        });
+        patchTagInRegistry(saved);
+        setErrorMsg(
+          result.error ||
+            "No se pudo programar por GATT. Configura el intervalo en HC Connect y márcalo aquí.",
+        );
+        setStatusMsg("");
+      }
+    } catch (err) {
+      setErrorMsg(err?.message || "Error al programar el tag.");
+      setStatusMsg("");
+    } finally {
+      setProgrammingBleId(null);
     }
   };
 
@@ -444,7 +560,7 @@ const BleIntacsepPage = () => {
       return;
     }
     try {
-      await clearBleSightings();
+      await clearBleSightings({ all: true });
       setSightings([]);
       lastPostRef.current = {};
       setStatusMsg("Historial de detecciones borrado en DB.");
@@ -473,8 +589,9 @@ const BleIntacsepPage = () => {
                 al registrar se guarda en MongoDB. Las detecciones de tags registrados también
                 se persisten (máx. 1 write / tag / 5 s).{" "}
                 <span className="text-muted">
-                  Escaneo real: Chrome Android + HTTPS. Reinicia el server si acabas de desplegar
-                  las rutas nuevas.
+                  Escaneo real: Chrome Android + HTTPS, con esta pestaña abierta y el teléfono
+                  desbloqueado. El tag solo emite BLE; la ubicación reportada es el GPS del
+                  teléfono. Al bloquear o cerrar el sitio el escaneo puede parar.
                 </span>
               </div>
 
@@ -492,13 +609,7 @@ const BleIntacsepPage = () => {
                   variant={loadingDb ? "yellow" : "green"}
                 />
                 <CellBadge
-                  label={
-                    scanMode === "idle"
-                      ? "Escaneo off"
-                      : scanMode === "mock"
-                        ? "Simulando"
-                        : "Escaneando"
-                  }
+                  label={scanMode === "idle" ? "Escaneo off" : "Escaneando"}
                   variant={scanMode === "idle" ? "gray" : "blue"}
                 />
               </div>
@@ -530,14 +641,6 @@ const BleIntacsepPage = () => {
                       disabled={!support.canLeScan || scanMode === "le"}
                     >
                       Escanear LE
-                    </button>
-                    <button
-                      type="button"
-                      className="ble-btn"
-                      onClick={handleStartMock}
-                      disabled={scanMode === "mock"}
-                    >
-                      Simular
                     </button>
                     <button
                       type="button"
@@ -576,7 +679,7 @@ const BleIntacsepPage = () => {
                       {nearbyList.length === 0 ? (
                         <tr>
                           <td colSpan={5} className="ble-test__empty">
-                            Sin dispositivos aún. Acerca un tag y escanea, o usa Simular.
+                            Sin dispositivos aún. Acerca un tag y escanea.
                           </td>
                         </tr>
                       ) : (
@@ -619,6 +722,8 @@ const BleIntacsepPage = () => {
                 </div>
                 <p className="ble-test__meta">
                   Registro de tags por cliente. Un tag solo puede usarse en bitácoras de su cliente asignado.
+                  El <strong>intervalo de transmisión</strong> es del hardware (cada cuánto emite el tag);
+                  el reporte en Intacsep se configura por cliente.
                 </p>
 
                 {canRegister && (
@@ -637,7 +742,7 @@ const BleIntacsepPage = () => {
                       />
                       {cliente && (
                         <p className="ble-test__meta" style={{gridColumn: "1 / -1", margin: 0}}>
-                          Intervalo posición: {selectedClientBle.posicionIntervaloSeg} s
+                          Reporte en app: {selectedClientBle.posicionIntervaloSeg} s
                           {" · "}
                           Eventos BLE:{" "}
                           {selectedClientBle.eventosEnabled ? "sí" : "no"}
@@ -664,7 +769,18 @@ const BleIntacsepPage = () => {
                         value={folioBle}
                         onChange={(e) => setFolioBle(e.target.value)}
                       />
+                      <TextInput
+                        label="Intervalo de transmisión (s)"
+                        type="number"
+                        placeholder="1–60"
+                        value={txIntervalSeg}
+                        onChange={(e) => setTxIntervalSeg(e.target.value)}
+                      />
                     </div>
+                    <p className="ble-test__meta">
+                      Tras guardar, puedes intentar programar el H8 por GATT (Chrome Android) o
+                      configurarlo en HC Connect y marcarlo aquí.
+                    </p>
 
                     <div className="ble-test__actions">
                       <button type="button" className="ble-btn ble-btn--primary" onClick={handleRegister}>
@@ -682,6 +798,7 @@ const BleIntacsepPage = () => {
                         <th>ID</th>
                         <th>Folio BLE</th>
                         <th>Cliente</th>
+                        <th>Transmisión</th>
                         <th>Registrado</th>
                         <th />
                       </tr>
@@ -689,7 +806,7 @@ const BleIntacsepPage = () => {
                     <tbody>
                       {registry.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="ble-test__empty">
+                          <td colSpan={7} className="ble-test__empty">
                             {loadingDb ? "Cargando…" : "Ningún tag en inventario todavía."}
                           </td>
                         </tr>
@@ -702,17 +819,51 @@ const BleIntacsepPage = () => {
                             </td>
                             <td>{t.placa || "—"}</td>
                             <td>{t.cliente || "—"}</td>
+                            <td>
+                              {t.txIntervalSeg != null ? `${t.txIntervalSeg} s` : "—"}
+                              <div className="small text-muted">
+                                {TX_STATUS_LABEL[t.txIntervalStatus] || TX_STATUS_LABEL.unknown}
+                              </div>
+                              {t.txIntervalLastError && (
+                                <div className="small text-danger" title={t.txIntervalLastError}>
+                                  Error GATT
+                                </div>
+                              )}
+                            </td>
                             <td>{formatTime(t.registeredAt)}</td>
                             <td>
-                              {canDelete && (
-                                <button
-                                  type="button"
-                                  className="ble-btn ble-btn--danger ble-btn--sm"
-                                  onClick={() => handleUnregister(t.bleId)}
-                                >
-                                  Desvincular
-                                </button>
-                              )}
+                              <div className="ble-test__actions" style={{flexWrap: "wrap"}}>
+                                {canRegister && t.txIntervalSeg != null && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="ble-btn ble-btn--sm"
+                                      disabled={programmingBleId === t.bleId}
+                                      onClick={() => handleProgramOnDevice(t)}
+                                      title="Intentar programar intervalo por Web Bluetooth GATT"
+                                    >
+                                      {programmingBleId === t.bleId ? "Programando…" : "Programar"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="ble-btn ble-btn--sm"
+                                      onClick={() => handleMarkProgrammedManual(t)}
+                                      title="Ya lo configuraste en HC Connect"
+                                    >
+                                      HC Connect
+                                    </button>
+                                  </>
+                                )}
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    className="ble-btn ble-btn--danger ble-btn--sm"
+                                    onClick={() => handleUnregister(t.bleId)}
+                                  >
+                                    Desvincular
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         ))

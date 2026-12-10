@@ -343,6 +343,13 @@ const BitacoraDetailPage = ({edited}) => {
   const [bleLinkModalOpen, setBleLinkModalOpen] = useState(false);
   const [bleMapTags, setBleMapTags] = useState([]);
   const [bleEventSeed, setBleEventSeed] = useState(null);
+  const [bleTrackingUi, setBleTrackingUi] = useState({
+    mode: "idle",
+    needsGesture: false,
+    tagCount: 0,
+    canLeScan: false,
+    optedOut: false,
+  });
   // Lazy-mount heavy tabs once, then keep them mounted (CSS hide) for fast switches.
   const [mountedTabs, setMountedTabs] = useState(() => new Set(["detalles"]));
   const [selectedTransporte, setSelectedTransporte] = useState(null);
@@ -590,8 +597,20 @@ const BitacoraDetailPage = ({edited}) => {
     clientBleConfig.enabled &&
     !!(roleData?.bit_detalles?.read || roleData?.bit_transportes?.read);
 
+  // Mount BLE panel early so auto presence can run without visiting the BLE tab first.
+  useEffect(() => {
+    if (!showBleTab) return;
+    setMountedTabs((prev) => {
+      if (prev.has("ble")) return prev;
+      const next = new Set(prev);
+      next.add("ble");
+      return next;
+    });
+  }, [showBleTab]);
+
+  // Map markers when client has "Usar BLE" — eventosEnabled only gates creating bitácora events.
   const bleMapMarkers = useMemo(() => {
-    if (!clientBleConfig.eventosEnabled) return [];
+    if (!clientBleConfig.enabled) return [];
     return (bleMapTags || [])
       .map((t) => {
         const last = t.lastSighting || {};
@@ -602,6 +621,9 @@ const BitacoraDetailPage = ({edited}) => {
           label: t.label || t.name || t.bleId,
           folioBle: t.placa || null,
           placa: t.placa || null,
+          txIntervalSeg: t.txIntervalSeg ?? null,
+          transporteId: t.transporteId || null,
+          transporteInternalId: t.transporteInternalId || null,
           lat,
           lng,
           seenAt: last.seenAt || t.seenAt || null,
@@ -610,7 +632,7 @@ const BitacoraDetailPage = ({edited}) => {
         };
       })
       .filter((t) => t.lat != null && t.lng != null);
-  }, [bleMapTags, clientBleConfig.eventosEnabled]);
+  }, [bleMapTags, clientBleConfig.enabled]);
 
   const handleEditTransporte = async () => {
     const selected = selectedTransporte;
@@ -1219,9 +1241,9 @@ const BitacoraDetailPage = ({edited}) => {
     }
   }, [bitacora?.cliente]);
 
-  // BLE tags for mapa de eventos (only when client has eventos BLE enabled).
+  // BLE tags for mapa — show whenever client has "Usar BLE".
   useEffect(() => {
-    if (!clientBleConfig.eventosEnabled || !bitacora?._id) {
+    if (!clientBleConfig.enabled || !bitacora?._id) {
       setBleMapTags([]);
       return undefined;
     }
@@ -1243,7 +1265,7 @@ const BitacoraDetailPage = ({edited}) => {
       clearInterval(timer);
     };
   }, [
-    clientBleConfig.eventosEnabled,
+    clientBleConfig.enabled,
     clientBleConfig.posicionIntervaloSeg,
     bitacora?._id,
   ]);
@@ -1835,6 +1857,19 @@ const BitacoraDetailPage = ({edited}) => {
           </PageHeader>
 
           <div className="content-area">
+            {showBleTab &&
+              bleTrackingUi.tagCount > 0 &&
+              bleTrackingUi.canLeScan &&
+              bleTrackingUi.mode !== "le" &&
+              bleTrackingUi.needsGesture &&
+              !bleTrackingUi.optedOut && (
+                <div className="alert alert-info py-2 small mb-3" role="status">
+                  <strong>Seguimiento BLE:</strong> toca esta pantalla (o «Activar» en el
+                  banner) para iniciar la detección. Chrome lo pide una vez; luego sigue en
+                  cualquier página de Intacsep mientras la sesión esté abierta y el teléfono
+                  desbloqueado.
+                </div>
+              )}
             {/* Tab Navigation */}
             <div className="modern-tabs">
               {roleData?.bit_detalles?.read && (
@@ -2381,20 +2416,20 @@ const BitacoraDetailPage = ({edited}) => {
                     <div
                       className={`mapa-eventos-split${
                         (roleData?.map_wialon?.read ||
-                          (clientBleConfig.eventosEnabled && roleData?.bit_eventos?.read)) &&
+                          (clientBleConfig.enabled && roleData?.bit_eventos?.read)) &&
                         roleData?.bit_eventos?.read
                           ? ""
                           : " mapa-eventos-split--single"
                       }`}>
                       {(roleData?.map_wialon?.read ||
-                        (clientBleConfig.eventosEnabled && roleData?.bit_eventos?.read)) && (
+                        (clientBleConfig.enabled && roleData?.bit_eventos?.read)) && (
                         <div className="mapa-eventos-split__map">
                           {bitacoraUnitIds.length === 0 &&
-                          !(clientBleConfig.eventosEnabled && bleMapMarkers.length > 0) ? (
+                          !(clientBleConfig.enabled && bleMapMarkers.length > 0) ? (
                             <div className="eventos-empty">
                               <i className="fa fa-map-marked-alt"></i>
                               <p>
-                                {clientBleConfig.eventosEnabled
+                                {clientBleConfig.enabled
                                   ? "Sin GPS ni tags BLE con posición en esta bitácora."
                                   : "Sin GPS asociados a los transportes de esta bitácora."}
                               </p>
@@ -2417,7 +2452,7 @@ const BitacoraDetailPage = ({edited}) => {
                                       {mapCompliance.unitCount} GPS
                                     </span>
                                   )}
-                                  {clientBleConfig.eventosEnabled && bleMapMarkers.length > 0 && (
+                                  {clientBleConfig.enabled && bleMapMarkers.length > 0 && (
                                     <span className="wialon-tab-mapa__chip">
                                       {bleMapMarkers.length} BLE
                                     </span>
@@ -2458,7 +2493,7 @@ const BitacoraDetailPage = ({edited}) => {
                                 isActive={activeTab === "mapa_eventos"}
                                 className="wialon-map-wrapper--embedded"
                                 onComplianceChange={setMapCompliance}
-                                bleMarkers={clientBleConfig.eventosEnabled ? bleMapMarkers : null}
+                                bleMarkers={clientBleConfig.enabled ? bleMapMarkers : null}
                                 onBleRegisterEvent={
                                   clientBleConfig.eventosEnabled && roleData?.bit_eventos?.create
                                     ? (tag) => {
@@ -2537,7 +2572,8 @@ const BitacoraDetailPage = ({edited}) => {
 
               {showBleTab && (
                 <div className={`tab-pane-modern ${activeTab === "ble" ? "active" : ""}`}>
-                  {activeTab === "ble" && bitacora?._id ? (
+                  {/* Keep mounted after first visit so «Seguir ubicación» survives tab switches. */}
+                  {mountedTabs.has("ble") && bitacora?._id ? (
                     <BitacoraBlePanel
                       bitacoraMongoId={bitacora._id}
                       canEdit={!!(roleData?.bit_transportes?.update || roleData?.bit_detalles?.update || roleData?.bit_transportes?.create)}
@@ -2545,6 +2581,20 @@ const BitacoraDetailPage = ({edited}) => {
                       onLinkModalOpenChange={setBleLinkModalOpen}
                       eventosEnabled={clientBleConfig.eventosEnabled}
                       posicionIntervaloSeg={clientBleConfig.posicionIntervaloSeg}
+                      onTrackingStateChange={setBleTrackingUi}
+                      onSightingPosted={(lastSighting) => {
+                        if (!lastSighting?.bleId) return;
+                        setBleMapTags((prev) =>
+                          (prev || []).map((t) =>
+                            t.bleId === lastSighting.bleId
+                              ? {...t, lastSighting}
+                              : t,
+                          ),
+                        );
+                      }}
+                      onTagsChanged={(tags) => {
+                        if (Array.isArray(tags)) setBleMapTags(tags);
+                      }}
                     />
                   ) : null}
                 </div>
@@ -2564,6 +2614,9 @@ const BitacoraDetailPage = ({edited}) => {
         eventTypes={eventTypes}
         bleTags={clientBleConfig.eventosEnabled ? bleMapMarkers : []}
         initialBlePosition={bleEventSeed}
+        initialTransporteId={
+          bleEventSeed?.transporteId || bleEventSeed?.transporteInternalId || null
+        }
         onEventAdded={async (fromModal) => {
           if (fromModal?.wialonSync) {
             reportWialonSync(fromModal.wialonSync, showToast);

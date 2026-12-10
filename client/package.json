@@ -10,6 +10,8 @@
     "build:analyze": "vite build --mode analyze",
     "build:prod": "vite build --mode production",
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
+    "test": "node --test src/components/BleIntacsep/bleScan.test.js src/components/BleIntacsep/blePresenceLogic.test.js",
+    "test:ble": "node --test src/components/BleIntacsep/bleScan.test.js src/components/BleIntacsep/blePresenceLogic.test.js",
     "preview": "vite preview",
     "clean": "rm -rf dist"
   },

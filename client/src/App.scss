@@ -12606,7 +12606,8 @@ td:has(.action-buttons) {
     min-height: 0;
 
     &__map {
-      height: 280px;
+      // Tall enough for BLE popups (header + grid + register action) to pan into view.
+      height: 400px;
       max-width: none;
     }
 
@@ -12834,6 +12835,10 @@ td:has(.action-buttons) {
     i {
       font-size: 0.62rem;
     }
+
+    & + & {
+      margin-left: 4px;
+    }
   }
 
   &__compliance {
@@ -12865,6 +12870,11 @@ td:has(.action-buttons) {
       background: #fffbeb;
       color: #b45309;
     }
+
+    &--ble {
+      background: #eff6ff;
+      color: #2563eb;
+    }
   }
 
   &__list {
@@ -12895,6 +12905,11 @@ td:has(.action-buttons) {
       border-left: 3px solid #6366f1;
       padding-left: 13px;
     }
+
+    &--ble.wialon-map-sidebar__item--active {
+      background: #eff6ff;
+      border-left-color: #2563eb;
+    }
   }
 
   &__dot {
@@ -12902,6 +12917,17 @@ td:has(.action-buttons) {
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
+
+    &--ble {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #2563eb;
+      color: #fff;
+      font-size: 0.62rem;
+    }
   }
 
   &__info {
@@ -13073,22 +13099,84 @@ td:has(.action-buttons) {
   }
 }
 
+.ble-mark {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.ble-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.4;
+  vertical-align: middle;
+
+  &--sm {
+    padding: 1px 6px;
+    font-size: 0.58rem;
+  }
+}
+
+.ble-heading-badge {
+  background: #2563eb !important;
+  color: #fff;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+
+  .ble-mark {
+    width: 16px;
+    height: 16px;
+  }
+}
+
 .ble-map-marker {
   background: transparent;
   border: none;
 
   &__dot {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
-    background: #2563eb;
+    background: linear-gradient(145deg, #3b82f6 0%, #1d4ed8 100%);
     border: 3px solid #fff;
-    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.45);
+    box-shadow: 0 2px 10px rgba(37, 99, 235, 0.5);
     display: flex;
     align-items: center;
     justify-content: center;
     color: #fff;
-    font-size: 0.85rem;
+  }
+
+  &__letter {
+    font-size: 0.95rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1;
+    color: #fff;
+    text-shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
+  }
+}
+
+.wialon-map-sidebar__badge--ble {
+  background: #eff6ff;
+  color: #1d4ed8;
+  gap: 6px;
+}
+
+.wialon-map-sidebar__dot--ble {
+  color: #fff;
+
+  .ble-mark {
+    width: 11px;
+    height: 11px;
   }
 }
 
@@ -13101,22 +13189,56 @@ td:has(.action-buttons) {
 
   &__btn {
     width: 100%;
+    min-height: 44px;
     border: none;
     border-radius: 8px;
     background: #2563eb;
     color: #fff;
-    font-size: 0.72rem;
+    font-size: 0.8rem;
     font-weight: 600;
-    padding: 8px 10px;
+    padding: 12px 12px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
 
     &:hover {
       background: #1d4ed8;
     }
+  }
+
+  @media (max-width: 992px) {
+    .wialon-popup__grid {
+      gap: 4px 8px;
+      padding: 8px 12px;
+      font-size: 0.78rem;
+    }
+
+    .wialon-popup__header {
+      padding: 10px 12px;
+    }
+  }
+}
+
+.wialon-map-sidebar__ble-register {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-left: 4px;
+
+  &:hover {
+    background: #1d4ed8;
   }
 }
 
@@ -13871,8 +13993,9 @@ td:has(.action-buttons) {
 }
 
 
-/* —— Test BLE mockup —— */
-#testBlePage {
+/* —— BLE Intacsep / Test BLE —— */
+#testBlePage,
+#bleIntacsepPage {
   .ble-test {
     padding: 16px 20px 40px;
     max-width: 1100px;
@@ -14077,5 +14200,45 @@ td:has(.action-buttons) {
     color: #9ca3af;
     padding: 18px 10px !important;
     cursor: default;
+  }
+}
+
+.ble-session-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 1050;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 0.875rem;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+
+  &--active {
+    background: #ecfdf5;
+    border-color: #a7f3d0;
+    color: #065f46;
+  }
+
+  &__btn {
+    margin-left: auto;
+    border: 0;
+    border-radius: 8px;
+    padding: 6px 12px;
+    background: #1d4ed8;
+    color: #fff;
+    font-size: 0.8125rem;
+    cursor: pointer;
+  }
+
+  &--active &__btn {
+    background: #047857;
   }
 }

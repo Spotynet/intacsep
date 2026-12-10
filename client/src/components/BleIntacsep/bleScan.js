@@ -39,6 +39,36 @@ export const formatBleId = ({deviceId, ibeacon, name}) => {
   return null;
 };
 
+/** All IDs that can identify the same physical tag across requestDevice vs LE ads. */
+export const buildBleCandidateIds = ({deviceId, ibeacon, name, bleId} = {}) => {
+  const ids = [];
+  const preferred = bleId || formatBleId({deviceId, ibeacon, name});
+  if (preferred) ids.push(String(preferred));
+  if (deviceId) ids.push(String(deviceId));
+  if (ibeacon?.uuid != null && ibeacon?.major != null && ibeacon?.minor != null) {
+    ids.push(`${ibeacon.uuid}:${ibeacon.major}:${ibeacon.minor}`);
+  }
+  if (name) ids.push(`name:${name}`);
+  return [...new Set(ids.filter(Boolean))];
+};
+
+/**
+ * Resolve a linked registry bleId from an advertisement/detection payload.
+ * Handles the common footgun: link via requestDevice opaque id, follow via iBeacon id.
+ */
+export const resolveLinkedBleId = (device, linkedIds) => {
+  if (!device || !linkedIds) return null;
+  const has =
+    typeof linkedIds.has === "function"
+      ? (id) => linkedIds.has(id)
+      : (id) => Array.isArray(linkedIds) && linkedIds.includes(id);
+
+  for (const id of buildBleCandidateIds(device)) {
+    if (has(id)) return id;
+  }
+  return null;
+};
+
 export const getBluetoothSupport = () => {
   const hasApi = typeof navigator !== "undefined" && !!navigator.bluetooth;
   return {
@@ -68,17 +98,69 @@ export const getPhoneGps = () =>
     );
   });
 
+const waitForDeviceAdvertisement = async (device, waitMs = 2500) => {
+  if (!device || typeof device.watchAdvertisements !== "function") {
+    return {ibeacon: null, rssi: null};
+  }
+
+  return new Promise((resolve) => {
+    let ibeacon = null;
+    let rssi = null;
+    let settled = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        device.removeEventListener("advertisementreceived", onAd);
+      } catch {
+        /* ignore */
+      }
+      resolve({ibeacon, rssi});
+    };
+
+    const timer = setTimeout(finish, waitMs);
+    const onAd = (event) => {
+      if (typeof event.rssi === "number") rssi = event.rssi;
+      const parsed = parseIBeacon(event.manufacturerData);
+      if (parsed) {
+        ibeacon = parsed;
+        clearTimeout(timer);
+        finish();
+      }
+    };
+
+    device.addEventListener("advertisementreceived", onAd);
+    device.watchAdvertisements().catch(() => {
+      clearTimeout(timer);
+      finish();
+    });
+  });
+};
+
 export const pickBluetoothDevice = async () => {
   const device = await navigator.bluetooth.requestDevice({
     acceptAllDevices: true,
     optionalServices: ["battery_service", "generic_access"],
   });
+
+  // Prefer stable iBeacon uuid:major:minor when the browser exposes ads after pick.
+  const {ibeacon, rssi} = await waitForDeviceAdvertisement(device);
+  const deviceId = device.id ? String(device.id) : null;
+  const bleId = formatBleId({
+    deviceId,
+    ibeacon,
+    name: device.name,
+  });
+
   return {
-    bleId: String(device.id),
+    bleId,
+    deviceId,
     name: device.name || "Sin nombre",
-    rssi: null,
+    rssi,
     source: "requestDevice",
-    ibeacon: null,
+    ibeacon,
+    candidateIds: buildBleCandidateIds({deviceId, ibeacon, name: device.name, bleId}),
     seenAt: new Date().toISOString(),
   };
 };
@@ -99,19 +181,19 @@ export const startLeScan = async (onAdvertisement) => {
 
   const handler = (event) => {
     const ibeacon = parseIBeacon(event.manufacturerData);
-    const bleId = formatBleId({
-      deviceId: event.device?.id,
-      ibeacon,
-      name: event.device?.name || event.name,
-    });
+    const deviceId = event.device?.id ? String(event.device.id) : null;
+    const name = event.device?.name || event.name || null;
+    const bleId = formatBleId({deviceId, ibeacon, name});
     if (!bleId) return;
 
     onAdvertisement({
       bleId,
-      name: event.device?.name || event.name || ibeacon?.uuid || "BLE device",
+      deviceId,
+      name: name || ibeacon?.uuid || "BLE device",
       rssi: typeof event.rssi === "number" ? event.rssi : null,
       source: "leScan",
       ibeacon,
+      candidateIds: buildBleCandidateIds({deviceId, ibeacon, name, bleId}),
       seenAt: new Date().toISOString(),
     });
   };
@@ -127,46 +209,3 @@ export const startLeScan = async (onAdvertisement) => {
     navigator.bluetooth.removeEventListener("advertisementreceived", handler);
   };
 };
-
-const MOCK_TAGS = [
-  {
-    bleId: "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0:1:101",
-    name: "H8 Mock · Tarima A",
-    rssi: -58,
-    ibeacon: {
-      uuid: "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0",
-      major: 1,
-      minor: 101,
-      txPower: -59,
-    },
-  },
-  {
-    bleId: "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0:1:102",
-    name: "H8 Mock · Tarima B",
-    rssi: -72,
-    ibeacon: {
-      uuid: "E2C56DB5-DFFB-48D2-B060-D0F5A71096E0",
-      major: 1,
-      minor: 102,
-      txPower: -59,
-    },
-  },
-  {
-    bleId: "aa:bb:cc:dd:ee:01",
-    name: "H8 Mock · Remolque",
-    rssi: -65,
-    ibeacon: null,
-  },
-];
-
-/** Simulated nearby tags with mild RSSI jitter — for desktop / no-BLE testing. */
-export const createMockScanTick = () =>
-  MOCK_TAGS.map((tag) => {
-    const jitter = Math.round((Math.random() - 0.5) * 8);
-    return {
-      ...tag,
-      rssi: tag.rssi + jitter,
-      source: "mock",
-      seenAt: new Date().toISOString(),
-    };
-  });

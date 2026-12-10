@@ -93,6 +93,33 @@ const BleTagSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    /** Expected hardware advertising / transmission interval (seconds). */
+    txIntervalSeg: {
+      type: Number,
+      min: 1,
+      max: 60,
+      default: null,
+    },
+    /** How the tx interval was set: inventory only vs programmed on device. */
+    txIntervalStatus: {
+      type: String,
+      enum: ["unknown", "configured", "programmed_gatt", "programmed_manual"],
+      default: "unknown",
+    },
+    txIntervalProgrammedAt: {
+      type: Date,
+      default: null,
+    },
+    txIntervalProgrammedBy: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    txIntervalLastError: {
+      type: String,
+      trim: true,
+      default: null,
+    },
   },
   {timestamps: true}
 );
