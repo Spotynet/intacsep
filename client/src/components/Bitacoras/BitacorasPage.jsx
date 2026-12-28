@@ -1,4 +1,5 @@
 import {useState, useEffect, useCallback} from "react";
+import {useNavigate} from "react-router-dom";
 import Tooltip from "../Tooltip";
 import {createRoot} from "react-dom/client";
 import {useAuth} from "../../context/AuthContext";
@@ -74,6 +75,7 @@ const defaultFormData = {
 
 const BitacorasPage = () => {
   const baseUrl = import.meta.env.VITE_BASE_URL;
+  const navigate = useNavigate();
   const {user} = useAuth();
   const {isSidebarCollapsed, toggleSidebar, setIsMobileSidebarOpen} = useSidebar();
   const [showModal, setShowModal] = useState(false);
@@ -476,7 +478,7 @@ const BitacorasPage = () => {
         }
 
         handleModalToggle();
-        window.location.href = `/bitacora/${createdBitacora._id}`;
+        navigate(`/bitacora/${createdBitacora._id}`);
       } else {
         // Handle validation errors from backend
         if (response.status === 400) {
@@ -1087,7 +1089,7 @@ const BitacorasPage = () => {
                               label={row.bitacora_id}
                               color={getLatestFrecuenciaColor(row)}
                               className="cell-badge--nowrap"
-                              onClick={() => window.location.href = `/bitacora/${row._id}`}
+                              onClick={() => navigate(`/bitacora/${row._id}`)}
                             />
                           </Tooltip>
                           {hasAlert && (
@@ -1102,13 +1104,13 @@ const BitacorasPage = () => {
                                 aria-label="Alerta Intacsep activa"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  window.location.href = "/eventos-wialon";
+                                  navigate("/eventos-wialon");
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter" || e.key === " ") {
                                     e.preventDefault();
                                     e.stopPropagation();
-                                    window.location.href = "/eventos-wialon";
+                                    navigate("/eventos-wialon");
                                   }
                                 }}
                               />
@@ -1126,13 +1128,13 @@ const BitacorasPage = () => {
                                 aria-label={`Notificaciones vinculadas: ${linkedNotifNames.join(", ")}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  window.location.href = `/bitacora/${row._id}`;
+                                  navigate(`/bitacora/${row._id}`);
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter" || e.key === " ") {
                                     e.preventDefault();
                                     e.stopPropagation();
-                                    window.location.href = `/bitacora/${row._id}`;
+                                    navigate(`/bitacora/${row._id}`);
                                   }
                                 }}
                               />

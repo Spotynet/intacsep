@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
 
 const WialonContext = createContext(null);
 
@@ -25,7 +24,6 @@ export const WialonProvider = ({ children }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const initialized = useRef(false);
-  const navigate = useNavigate();
 
   const fetchUnits = useCallback(async (sess, retries = MAX_RETRIES) => {
     try {
@@ -68,29 +66,30 @@ export const WialonProvider = ({ children }) => {
     if (initialized.current) return;
     initialized.current = true;
 
+    let settled = false;
     const timer = setTimeout(() => {
-      if (loading) {
-        console.warn("WialonProvider: 30s timeout reached, redirecting to /bitacoras");
+      if (!settled) {
+        settled = true;
+        console.warn("WialonProvider: 30s timeout reached");
         setLoading(false);
         setError("Wialon initialization timed out");
-        navigate("/bitacoras", { replace: true });
       }
     }, GLOBAL_TIMEOUT_MS);
 
-    const token = localStorage.getItem("wialonToken") || import.meta.env.VITE_WIALON_TOKEN;
+    const token = import.meta.env.VITE_WIALON_TOKEN || localStorage.getItem("wialonToken");
     if (!token) {
+      settled = true;
       clearTimeout(timer);
       setLoading(false);
       setError("No Wialon token available");
-      navigate("/login", { replace: true });
       return;
     }
 
     if (!window.wialon) {
+      settled = true;
       clearTimeout(timer);
       setLoading(false);
       setError("Wialon SDK failed to load");
-      navigate("/bitacoras", { replace: true });
       return;
     }
 
@@ -98,11 +97,14 @@ export const WialonProvider = ({ children }) => {
     sess.initSession(WIALON_API);
 
     sess.loginToken(token, "", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       if (code) {
+        const errText = window.wialon.core.Errors.getErrorText(code);
+        console.warn("WialonProvider: login failed:", code, errText);
         setLoading(false);
-        setError(`Wialon login failed: ${window.wialon.core.Errors.getErrorText(code)}`);
-        navigate("/bitacoras", { replace: true });
+        setError(`Wialon login failed: ${errText}`);
         return;
       }
       setSession(sess);
@@ -110,8 +112,10 @@ export const WialonProvider = ({ children }) => {
       fetchUnits(sess);
     });
 
-    return () => clearTimeout(timer);
-  }, [fetchUnits, navigate]);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [fetchUnits]);
 
   // No logout on unmount — the SDK is a singleton shared across components.
   // The session lives for the page lifetime.
@@ -120,7 +124,7 @@ export const WialonProvider = ({ children }) => {
     (id) => {
       if (!session) return null;
       const numId = Number(id);
-      return session.getItems("avl_unit").find((u) => u.getId() === numId) || null;
+      return (session.getItems("avl_unit") || []).find((u) => u.getId() === numId) || null;
     },
     [session, units]
   );

@@ -1,5 +1,6 @@
 import {useEffect, useState, useMemo} from "react";
 import jsPDF from "jspdf";
+import * as XLSX from "xlsx";
 import {useNavigate} from "react-router-dom";
 import Sidebar from "./Sidebar";
 import PageHeader from "./PageHeader";
@@ -88,6 +89,21 @@ const STATUS_OPTIONS = [
   {value: "cerrada (e)",       label: "Cerrada (editada)"},
 ];
 
+const MONTH_NAMES_ES = [
+  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+];
+
+const getMonthBounds = (ym) => {
+  const [y, m] = ym.split("-").map(Number);
+  const first = new Date(y, m - 1, 1);
+  const last = new Date(y, m, 0);
+  return {
+    startDate: toLocalDateStr(first),
+    endDate: toLocalDateStr(last),
+  };
+};
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 const ReporteEstadisticasPage = () => {
@@ -105,6 +121,21 @@ const ReporteEstadisticasPage = () => {
   const [loading, setLoading]     = useState(false);
   const [searched, setSearched]   = useState(false);
   const [servicios, setServicios] = useState([]);
+  const [selectedMonth, setSelectedMonth] = useState("");
+
+  const monthOptions = useMemo(() => {
+    const now = new Date();
+    const opts = [];
+    for (let i = 0; i < 24; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const val = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      opts.push({
+        value: val,
+        label: `${MONTH_NAMES_ES[d.getMonth()]} ${d.getFullYear()}`,
+      });
+    }
+    return opts;
+  }, []);
 
   const today = new Date();
   const lastMonth = new Date();
@@ -128,16 +159,17 @@ const ReporteEstadisticasPage = () => {
     const defaultStart = toLocalDateStr(lastMonth);
     const defaultEnd = toLocalDateStr(today);
 
-    return !!(filters.cliente || filters.origenFilter || filters.destinoFilter || 
+    return !!(selectedMonth || filters.cliente || filters.origenFilter || filters.destinoFilter || 
            filters.lineaFilter || filters.operadorFilter || filters.statusFilter ||
            filters.startDate !== defaultStart || filters.endDate !== defaultEnd);
-  }, [filters]);
+  }, [filters, selectedMonth]);
 
   const handleClearFilters = () => {
     const today = new Date();
     const lastMonth = new Date();
     lastMonth.setDate(today.getDate() - 30);
-    
+
+    setSelectedMonth("");
     setFilters({
       startDate: toLocalDateStr(lastMonth),
       endDate: toLocalDateStr(today),
@@ -202,7 +234,19 @@ const ReporteEstadisticasPage = () => {
   }, [filters.cliente]);
 
   // ── Filter change ────────────────────────────────────────────────────────
+  const handleMonthChange = (val) => {
+    const nextMonth = val || "";
+    setSelectedMonth(nextMonth);
+    if (nextMonth) {
+      const {startDate, endDate} = getMonthBounds(nextMonth);
+      setFilters((prev) => ({...prev, startDate, endDate}));
+    }
+  };
+
   const handleFilterChange = (field, value) => {
+    if (field === "startDate" || field === "endDate") {
+      setSelectedMonth("");
+    }
     setFilters((prev) => {
       const next = {...prev, [field]: value};
       if (field === "cliente") {
@@ -224,6 +268,7 @@ const ReporteEstadisticasPage = () => {
       const params = new URLSearchParams({
         startDate: filters.startDate,
         endDate:   filters.endDate,
+        tzOffset:  String(new Date().getTimezoneOffset()),
       });
       if (filters.cliente)       params.append("clienteFilter",  filters.cliente);
       if (filters.origenFilter)  params.append("origenFilter",   filters.origenFilter);
@@ -241,6 +286,91 @@ const ReporteEstadisticasPage = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleExportExcel = () => {
+    if (!searched || servicios.length === 0) return;
+
+    const detailRows = servicios.map((s) => ({
+      "Bitácora": `#${s.bitacora_id || "—"}`,
+      "Carrier": s.carrierMove || "—",
+      "Cliente": s.cliente || "—",
+      "Origen": s.origen_nombre || "—",
+      "Destino": s.destino_nombre || "—",
+      "Línea": s.lineaTransporte || "—",
+      "Tipo unidad": s.tipoTransporte || "—",
+      "Estatus": s.status || "—",
+      "Cita Carga": formatDateTime(s.citaCarga),
+      "Pres. Origen": formatDateTime(s.planEmbarqueAt),
+      "Punt. Cita": s.desfaseCitaCargaMs !== null ? formatMs(s.desfaseCitaCargaMs) : "N/A",
+      "Validación": formatDateTime(s.validacionAt),
+      "Tiempo de Carga": s.tiempoPresenciaValidacionMs !== null ? formatMsAbs(s.tiempoPresenciaValidacionMs) : "N/A",
+      "H. Salida": formatDateTime(s.horaSalida),
+      "Inicio Rec.": formatDateTime(s.inicioRecorridoAt),
+      "Punt. Salida": s.desfaseHoraSalidaMs !== null ? formatMs(s.desfaseHoraSalidaMs) : "N/A",
+      "Cita Entr.": formatDateTime(s.citaEntrega),
+      "Arribo Dest.": formatDateTime(s.arriboDestinoAt),
+      "Punt. Entr.": s.desfaseCitaEntregaMs !== null ? formatMs(s.desfaseCitaEntregaMs) : "N/A",
+    }));
+
+    const detailSheet = XLSX.utils.json_to_sheet(detailRows);
+    detailSheet["!cols"] = [
+      {wch: 12}, // Bitácora
+      {wch: 16}, // Carrier
+      {wch: 24}, // Cliente
+      {wch: 20}, // Origen
+      {wch: 20}, // Destino
+      {wch: 22}, // Línea
+      {wch: 12}, // Tipo unidad
+      {wch: 16}, // Estatus
+      {wch: 18}, // Cita Carga
+      {wch: 18}, // Pres. Origen
+      {wch: 14}, // Punt. Cita
+      {wch: 18}, // Validación
+      {wch: 16}, // Tiempo de Carga
+      {wch: 18}, // H. Salida
+      {wch: 18}, // Inicio Rec.
+      {wch: 14}, // Punt. Salida
+      {wch: 18}, // Cita Entr.
+      {wch: 18}, // Arribo Dest.
+      {wch: 14}, // Punt. Entr.
+    ];
+
+    const selectedMonthLabel =
+      monthOptions.find((m) => m.value === selectedMonth)?.label || "Personalizado";
+
+    const summaryRows = [
+      ["Reporte de puntualidad"],
+      ["Generado el", new Date().toLocaleString("es-MX", {dateStyle: "short", timeStyle: "short"})],
+      [],
+      ["Filtros aplicados"],
+      ["Criterio de fecha", "Cita de Carga"],
+      ["Mes", selectedMonthLabel],
+      ["Fecha inicio", filters.startDate || "—"],
+      ["Fecha fin", filters.endDate || "—"],
+      ["Cliente", filters.cliente || "Todos"],
+      ["Origen", filters.origenFilter || "Todos"],
+      ["Destino", filters.destinoFilter || "Todos"],
+      ["Estatus", filters.statusFilter || "Todos"],
+      ["Línea de transporte", filters.lineaFilter || "Todas"],
+      ["Operador", filters.operadorFilter || "Todos"],
+      [],
+      ["Indicadores", "Cantidad", "Porcentaje"],
+      ["Total servicios", total, total > 0 ? "100%" : "—"],
+      ["Desfase cita de carga", conDesfaseCita, pct(conDesfaseCita)],
+      ["Desfase hora de salida", conDesfaseSalida, pct(conDesfaseSalida)],
+      ["Desfase cita de entrega", conDesfaseEntrega, pct(conDesfaseEntrega)],
+      ["Servicios sin retraso", sinRetraso, pct(sinRetraso)],
+    ];
+
+    const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
+    summarySheet["!cols"] = [{wch: 26}, {wch: 24}, {wch: 14}];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, detailSheet, "Detalle");
+    XLSX.utils.book_append_sheet(wb, summarySheet, "Resumen");
+
+    XLSX.writeFile(wb, `reporte-de-puntualidad-${filters.startDate}-${filters.endDate}.xlsx`);
   };
 
   const handlePrintPDF = async () => {
@@ -356,7 +486,7 @@ const ReporteEstadisticasPage = () => {
 
     const col2W = contentW / 2;
     const filterRows = [
-      ["Fecha inicio", filters.startDate || "—", "Fecha fin", filters.endDate || "—"],
+      ["Carga inicio", filters.startDate || "—", "Carga fin", filters.endDate || "—"],
       ["Cliente", filters.cliente || "Todos", "Estatus", filters.statusFilter || "Todos"],
       ["Origen", filters.origenFilter || "Todos", "Destino", filters.destinoFilter || "Todos"],
     ];
@@ -690,15 +820,24 @@ const ReporteEstadisticasPage = () => {
             filters={
               <FilterBar onClear={handleClearFilters}>
                 <div>
+                  <Select
+                    label="Mes (Cita de Carga)"
+                    options={monthOptions}
+                    value={selectedMonth}
+                    onChange={handleMonthChange}
+                    placeholder="Personalizado..."
+                  />
+                </div>
+                <div>
                   <DatePicker
-                    label="Fecha inicio"
+                    label="Fecha carga inicio"
                     value={filters.startDate}
                     onChange={(v) => handleFilterChange("startDate", v)}
                   />
                 </div>
                 <div>
                   <DatePicker
-                    label="Fecha fin"
+                    label="Fecha carga fin"
                     value={filters.endDate}
                     onChange={(v) => handleFilterChange("endDate", v)}
                   />
@@ -774,8 +913,18 @@ const ReporteEstadisticasPage = () => {
               <button
                 type="button"
                 className="header-action-btn header-action-btn--green"
+                onClick={handleExportExcel}
+                disabled={!searched || loading || servicios.length === 0}
+                title="Descargar reporte en Excel">
+                <i className="fas fa-file-excel"></i>
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                className="header-action-btn header-action-btn--red"
                 onClick={handlePrintPDF}
-                disabled={!searched || loading}>
+                disabled={!searched || loading}
+                title="Descargar reporte en PDF">
                 <i className="fas fa-file-pdf"></i>
                 <span>PDF</span>
               </button>
@@ -790,7 +939,7 @@ const ReporteEstadisticasPage = () => {
                     <i className="fa fa-chart-column fa-4x mb-3 text-muted opacity-25"></i>
                     <h5 className="fw-bold text-dark">Generar Reporte de Puntualidad</h5>
                     <p className="text-muted mx-auto" style={{maxWidth: '500px'}}>
-                      Selecciona un rango de fechas y aplica los filtros necesarios para analizar los tiempos de carga, salida y entrega de tus servicios.
+                      Selecciona un mes o rango de fechas de <strong>Cita de Carga</strong> y aplica los filtros necesarios para analizar los tiempos de carga, salida y entrega de tus servicios.
                     </p>
                   </div>
                 </div>

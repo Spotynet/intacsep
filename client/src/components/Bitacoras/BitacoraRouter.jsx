@@ -11,6 +11,10 @@ const BitacoraRouter = ({edited}) => {
   const baseUrl = import.meta.env.VITE_BASE_URL;
 
   useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setBitacora(null);
+
     const fetchBitacora = async () => {
       try {
         const response = await fetch(`${baseUrl}/bitacora/${id}`, {
@@ -19,31 +23,32 @@ const BitacoraRouter = ({edited}) => {
         });
         if (response.ok) {
           const data = await response.json();
-
-          setBitacora(data);
-          setLoading(false);
+          if (!cancelled) setBitacora(data);
         } else {
           console.error("Failed to fetch bitácora:", response.statusText);
         }
       } catch (e) {
         console.error("Error fetching bitácora:", e);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
 
     fetchBitacora();
-  }, [id]);
+    return () => {
+      cancelled = true;
+    };
+  }, [id, baseUrl]);
 
   if (loading) return <LoadingScreen />;
   if (!bitacora) return <p>Error: Bitácora no encontrada</p>;
 
   const oldBitacorasCount = import.meta.env.VITE_OLD_BITACORAS_COUNT;
 
-  console.log(parseInt(bitacora.bitacora_id));
-
   return parseInt(bitacora.bitacora_id) <= oldBitacorasCount ? (
-    <OldBitacoraDetailPage edited={edited} />
+    <OldBitacoraDetailPage key={id} edited={edited} />
   ) : (
-    <BitacoraDetailPage edited={edited} />
+    <BitacoraDetailPage key={id} edited={edited} />
   );
 };
 

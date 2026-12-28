@@ -73,7 +73,7 @@ const WialonMap = ({
   isActive = true,
   onComplianceChange,
 }) => {
-  const {session: wialonSession, loading: unitsLoading} = useWialon();
+  const {session: wialonSession, loading: unitsLoading, error: wialonError} = useWialon();
   const mapRef = useRef(null);
   const mapInstance = useRef(null);
   const sessionRef = useRef(null);
@@ -807,12 +807,15 @@ const WialonMap = ({
     mapInstance.current = map;
 
     // Use the shared session from WialonProvider (already logged in)
-    const sess = wialonSession || window.wialon.core.Session.getInstance();
+    const sess = wialonSession || window.wialon?.core?.Session?.getInstance?.() || null;
     sessionRef.current = sess;
+
+    let checkInterval = null;
+    let stopCheckTimer = null;
 
     const afterLogin = () => {
       if (mountIdRef.current !== id) return;
-      if (!map.getContainer()) return;
+      if (!map.getContainer() || !sess) return;
 
       setStatus("Cargando mapa...");
 
@@ -865,23 +868,36 @@ const WialonMap = ({
     };
 
     // Session is already logged in by WialonProvider
-    const user = sess.getCurrUser();
+    const user = sess?.getCurrUser?.();
     if (user) {
       afterLogin();
+    } else if (!sess || wialonError) {
+      setStatus("Wialon no disponible.");
     } else {
       // Fallback: if provider session isn't ready yet, wait and retry
-      const checkInterval = setInterval(() => {
+      checkInterval = setInterval(() => {
         if (sess.getCurrUser()) {
           clearInterval(checkInterval);
+          checkInterval = null;
           afterLogin();
         }
       }, 500);
       // Stop checking after 10s
-      setTimeout(() => clearInterval(checkInterval), 10000);
+      stopCheckTimer = setTimeout(() => {
+        if (checkInterval) {
+          clearInterval(checkInterval);
+          checkInterval = null;
+        }
+        if (mountIdRef.current === id && !sess.getCurrUser()) {
+          setStatus("Wialon no disponible.");
+        }
+      }, 10000);
     }
 
     return () => {
       mountIdRef.current++;
+      if (checkInterval) clearInterval(checkInterval);
+      if (stopCheckTimer) clearTimeout(stopCheckTimer);
       if (moveendTimer.current) clearTimeout(moveendTimer.current);
       if (complianceRefreshTimer.current) {
         clearTimeout(complianceRefreshTimer.current);
@@ -898,6 +914,13 @@ const WialonMap = ({
       geofenceLayerRef.current = null;
     };
   }, [wialonSession]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Surface Wialon provider error if login failed after mount ──
+  useEffect(() => {
+    if (wialonError && !wialonSession) {
+      setStatus("Wialon no disponible.");
+    }
+  }, [wialonError, wialonSession]);
 
   // ── Load units when provider finishes fetching ─────────────
   useEffect(() => {

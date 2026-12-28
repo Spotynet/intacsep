@@ -9394,19 +9394,76 @@ app.delete("/planes-embarque/:id", async (req, res) => {
 // ── Reporte Estadísticas ─────────────────────────────────────────
 app.get("/reporte-estadisticas", async (req, res) => {
   try {
-    const { startDate, endDate, clienteFilter, origenFilter, destinoFilter, statusFilter, lineaFilter, operadorFilter } = req.query;
+    const {
+      startDate,
+      endDate,
+      tzOffset,
+      clienteFilter,
+      origenFilter,
+      destinoFilter,
+      statusFilter,
+      lineaFilter,
+      operadorFilter,
+    } = req.query;
 
     if (!startDate || !endDate) {
       return res.status(400).json({ error: "startDate y endDate son requeridos" });
     }
 
-    const start = new Date(startDate);
-    const end   = new Date(endDate);
-    end.setHours(23, 59, 59, 999);
+    const parsedTzOffset = Number(tzOffset);
+    const tzOffsetMin =
+      tzOffset !== undefined &&
+      tzOffset !== "" &&
+      Number.isFinite(parsedTzOffset) &&
+      Math.abs(parsedTzOffset) <= 840
+        ? parsedTzOffset
+        : 0;
+
+    const parseDateBound = (dateStr, isEnd) => {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || "").trim());
+      if (match) {
+        const y = Number(match[1]);
+        const m = Number(match[2]);
+        const d = Number(match[3]);
+        const utcMs = isEnd
+          ? Date.UTC(y, m - 1, d, 23, 59, 59, 999)
+          : Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+        return new Date(utcMs + tzOffsetMin * 60_000);
+      }
+      const parsed = new Date(dateStr);
+      if (Number.isNaN(parsed.getTime())) return null;
+      if (isEnd) parsed.setUTCHours(23, 59, 59, 999);
+      return parsed;
+    };
+
+    const start = parseDateBound(startDate, false);
+    const end   = parseDateBound(endDate, true);
+
+    if (!start || !end) {
+      return res.status(400).json({ error: "startDate o endDate con formato inválido" });
+    }
+
+    // Filter strictly by fecha de carga (citaCarga) rather than bitácora createdAt.
+    // Query matching PlanDeEmbarque docs first (source of truth for citaCarga), plus
+    // unlinked bitácoras carrying event metadata as a fallback for legacy records.
+    const matchingPlans = await PlanDeEmbarque.find(
+      { citaCarga: { $gte: start, $lte: end } },
+      { carrierMove: 1, citaCarga: 1, horaSalida: 1, citaEntrega: 1, destino: 1, transporte: 1, tipoUnidad: 1 }
+    ).lean();
+    const planMap = Object.fromEntries(matchingPlans.map((p) => [p._id.toString(), p]));
+    const matchingPlanIds = matchingPlans.map((p) => p._id);
+
+    const candidateOr = [
+      { planDeEmbarque_id: null, "eventos.metadata": { $type: "object" } },
+      { planDeEmbarque_id: null, "edited_bitacora.eventos.metadata": { $type: "object" } },
+    ];
+    if (matchingPlanIds.length > 0) {
+      candidateOr.unshift({ planDeEmbarque_id: { $in: matchingPlanIds } });
+    }
 
     const query = {
-      deleted:   { $ne: true },
-      createdAt: { $gte: start, $lte: end },
+      deleted: { $ne: true },
+      $or: candidateOr,
     };
 
     if (clienteFilter) {
@@ -9416,41 +9473,12 @@ app.get("/reporte-estadisticas", async (req, res) => {
       query.status = statusFilter;
     }
 
-    // Remove direct ID-based filter as data might store names or not match
-    // if (origenFilter) {
-    //   const origenDocs = await Origen.find(
-    //     { nombre: { $regex: origenFilter, $options: "i" } }
-    //   ).select("_id").lean();
-    //   query.origen = { $in: origenDocs.map((o) => o._id.toString()) };
-    // }
-    // if (destinoFilter) {
-    //   const destinoDocs = await Destino.find(
-    //     { nombre: { $regex: destinoFilter, $options: "i" } }
-    //   ).select("_id").lean();
-    //   query.destino = { $in: destinoDocs.map((d) => d._id.toString()) };
-    // }
-
     const bitacoras = await Bitacora.find(
       query,
       { bitacora_id: 1, cliente: 1, operador: 1, createdAt: 1, eventos: 1,
         edited_bitacora: 1, origen: 1, destino: 1, status: 1, transportes: 1,
         linea_transporte: 1, folio_servicio: 1, planDeEmbarque_id: 1, tipoUnidad: 1 }
     ).lean();
-
-    // Batch-resolve linked PlanDeEmbarque docs (source of truth for citas/carrierMove).
-    // The embedded "PRESENCIA EN ORIGEN" metadata is a snapshot taken at creation time
-    // and is frequently incomplete (e.g. citaEntrega missing), so the plan is used as a
-    // fallback to fill any gaps.
-    const planIds = [...new Set(
-      bitacoras.map((b) => b.planDeEmbarque_id?.toString()).filter(Boolean)
-    )];
-    const planDocs = planIds.length
-      ? await PlanDeEmbarque.find(
-          { _id: { $in: planIds } },
-          { carrierMove: 1, citaCarga: 1, horaSalida: 1, citaEntrega: 1, destino: 1, transporte: 1, tipoUnidad: 1 }
-        ).lean()
-      : [];
-    const planMap = Object.fromEntries(planDocs.map((p) => [p._id.toString(), p]));
 
     // Batch-resolve origen/destino names
     const isObjectId = (v) => /^[0-9a-f]{24}$/i.test(v || "");
@@ -9644,7 +9672,14 @@ app.get("/reporte-estadisticas", async (req, res) => {
         desfaseHoraSalidaMs,
         desfaseCitaEntregaMs,
       };
-    });
+    })
+      .filter((s) => {
+        if (!s.citaCarga) return false;
+        const citaDate = new Date(s.citaCarga);
+        if (Number.isNaN(citaDate.getTime())) return false;
+        return citaDate >= start && citaDate <= end;
+      })
+      .sort((a, b) => new Date(a.citaCarga).getTime() - new Date(b.citaCarga).getTime());
 
     res.json({ servicios });
   } catch (e) {
