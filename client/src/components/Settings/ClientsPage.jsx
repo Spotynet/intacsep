@@ -8,10 +8,17 @@ import {useAuth} from "../../context/AuthContext";
 import {useSidebar} from "../../context/SidebarContext";
 import {convertToUpperCase} from "../../utils/utils";
 
+const emptyBle = {
+  enabled: false,
+  eventosEnabled: false,
+  posicionIntervaloSeg: 30,
+};
+
 const emptyForm = {
   alcaldia: "", calle: "", ciudad: "", clave_pais: "", codigo_postal: "",
   colonia: "", num_ext: "", num_int: "", razon_social: "", RFC: "",
   contacto: {nombres: "", apellidos: "", telefono: "", email: "", pais: ""},
+  ble: {...emptyBle},
 };
 
 const emptyContact = {nombres: "", apellidos: "", telefono: "", email: "", pais: ""};
@@ -75,7 +82,11 @@ const ClientsPage = () => {
   const openEdit = (client) => {
     setIsEditing(true);
     setCurrentClient(client);
-    setFormData({...client, contacto: {...emptyContact, ...client.contacto}});
+    setFormData({
+      ...client,
+      contacto: {...emptyContact, ...client.contacto},
+      ble: {...emptyBle, ...(client.ble || {})},
+    });
     setShowModal(true);
   };
 
@@ -98,10 +109,31 @@ const ClientsPage = () => {
     }
   };
 
+  const handleBleChange = (e) => {
+    const {id, type, checked, value} = e.target;
+    const key = id.replace(/^ble_/, "");
+    setFormData((p) => ({
+      ...p,
+      ble: {
+        ...emptyBle,
+        ...(p.ble || {}),
+        [key]: type === "checkbox" ? checked : Number(value),
+      },
+    }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const excludeFields = ["_id", "createdAt", "updatedAt", "contacto.email", "contacto.telefono"];
+    const excludeFields = ["_id", "createdAt", "updatedAt", "contacto.email", "contacto.telefono", "ble"];
     const payload = convertToUpperCase(formData, excludeFields);
+    payload.ble = {
+      enabled: !!formData.ble?.enabled,
+      eventosEnabled: !!formData.ble?.eventosEnabled,
+      posicionIntervaloSeg: Math.max(
+        5,
+        Math.min(3600, Number(formData.ble?.posicionIntervaloSeg) || emptyBle.posicionIntervaloSeg),
+      ),
+    };
     const method = isEditing ? "PUT" : "POST";
     const url = isEditing ? `${baseUrl}/clients/${currentClient._id}` : `${baseUrl}/clients`;
     try {
@@ -274,7 +306,7 @@ const ClientsPage = () => {
             </div>
 
             <p className="cc-modal-section-label">Contacto</p>
-            <div className="row g-3">
+            <div className="row g-3 mb-4">
               <div className="col-md-6">
                 <label htmlFor="c_nombres" className="form-label">Nombres *</label>
                 <input type="text" className="form-control" id="c_nombres" value={formData.contacto.nombres} onChange={handleChange} required />
@@ -291,6 +323,70 @@ const ClientsPage = () => {
                 <label htmlFor="c_telefono" className="form-label">Teléfono</label>
                 <input type="text" className="form-control" id="c_telefono" value={formData.contacto.telefono} onChange={handleChange} />
               </div>
+            </div>
+
+            <p className="cc-modal-section-label">BLE Intacsep</p>
+            <div className="row g-3">
+              <div className="col-12">
+                <div className="form-check mb-2">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="ble_enabled"
+                    checked={!!formData.ble?.enabled}
+                    onChange={handleBleChange}
+                  />
+                  <label className="form-check-label" htmlFor="ble_enabled">
+                    Usar BLE en este cliente
+                  </label>
+                </div>
+                <div className="form-text mb-3">
+                  Activa la pestaña BLE en bitácoras y permite asignar tags de inventario a este cliente.
+                </div>
+              </div>
+
+              {formData.ble?.enabled && (
+                <>
+                  <div className="col-12">
+                    <div className="form-check mb-2">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id="ble_eventosEnabled"
+                        checked={!!formData.ble?.eventosEnabled}
+                        onChange={handleBleChange}
+                      />
+                      <label className="form-check-label" htmlFor="ble_eventosEnabled">
+                        Registrar eventos con BLE
+                      </label>
+                    </div>
+                    <div className="form-text mb-3">
+                      Guarda eventos de bitácora al detectar el tag (con GPS), con un intervalo
+                      mínimo para no saturar la bitácora. También habilita registrar desde el mapa.
+                    </div>
+                  </div>
+                  <div className="col-md-6">
+                    <label htmlFor="ble_posicionIntervaloSeg" className="form-label">
+                      Intervalo de reporte en app (segundos)
+                    </label>
+                    <input
+                      type="number"
+                      className="form-control"
+                      id="ble_posicionIntervaloSeg"
+                      min={5}
+                      max={3600}
+                      step={1}
+                      value={formData.ble?.posicionIntervaloSeg ?? emptyBle.posicionIntervaloSeg}
+                      onChange={handleBleChange}
+                    />
+                    <div className="form-text">
+                      No programa el beacon; controla cada cuánto Intacsep guarda/consulta posición
+                      (mín. 5 s). El intervalo de transmisión del hardware se define por tag en
+                      Inventario BLE.
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </ModalTemplate>

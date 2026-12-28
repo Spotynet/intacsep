@@ -1,0 +1,676 @@
+%PDF-1.3
+%ºß¬à
+3 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 612. 792.]
+/Contents 4 0 R
+>>
+endobj
+4 0 obj
+<<
+/Length 7736
+>>
+stream
+0.5670000000000001 w
+0 G
+BT
+/F2 18 Tf
+20.6999999999999993 TL
+0. 0.4 0.549 rg
+45.354330708661422 746.6456692913385496 Td
+(Manual de uso — Tags BLE) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.353 0.392 0.439 rg
+45.354330708661422 723.9685039370078812 Td
+(Guía para operadores · Intacsep) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 696.7559055118109654 Td
+(1. ¿Qué son y para qué sirven?) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 681.1653543307087375 m
+566.6456692913385496 681.1653543307087375 l
+S
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 666.9921259842519703 Td
+(Los tags BLE son pequeños dispositivos que se colocan en la carga, tarimas o remolques. Sirven para identificarlos) Tj
+T* (dentro de una bitácora y, cuando un teléfono autorizado los detecta cerca, registrar su ubicación aproximada en el) Tj
+T* (sistema.) Tj
+ET
+0.96 0.97 0.98 rg
+0.82 0.85 0.88 RG
+51.0236220472441033 620.7874015748030843 m
+560.9763779527559109 620.7874015748030843 l
+564.1074411014028556 620.7874015748030843 566.6456692913385496 618.249173384867504 566.6456692913385496 615.1181102362204456 c
+566.6456692913385496 562.393700787401599 l
+566.6456692913385496 559.2626376387545406 563.5146061426916049 556.7244094488188466 560.9763779527559109 556.7244094488188466 c
+51.0236220472441033 556.7244094488188466 l
+47.8925588985970805 556.7244094488188466 45.354330708661422 559.855472597465905 45.354330708661422 562.393700787401599 c
+45.354330708661422 615.1181102362204456 l
+45.354330708661422 618.249173384867504 48.4853938573084378 620.7874015748030843 51.0236220472441033 620.7874015748030843 c
+h
+B
+BT
+/F2 9.5 Tf
+10.9249999999999989 TL
+0. 0.4 0.549 rg
+56.6929133858267775 599.527559055118104 Td
+(Importante) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.11 0.137 0.176 rg
+56.6929133858267775 584.7874015748030843 Td
+(El tag no tiene GPS propio. La ubicación que se guarda es la del teléfono del operador que lo detecta. Vincular un tag) Tj
+T* (a la bitácora no actualiza la posición por sí solo: hace falta el seguimiento activo.) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 539.7165354330708169 Td
+(2. Qué necesita el operador) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 524.1259842519684753 m
+566.6456692913385496 524.1259842519684753 l
+S
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 509.9527559055117649 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 509.9527559055117649 Td
+(Teléfono Android con navegador Chrome) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 493.5118110236220446 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 493.5118110236220446 Td
+(Estar iniciado sesión en Intacsep) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 477.0708661417322674 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 477.0708661417322674 Td
+(Activar Bluetooth y permitir ubicación \(GPS\)) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 460.6299212598424901 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 460.6299212598424901 Td
+(Estar cerca del tag \(unos metros\)) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.353 0.392 0.439 rg
+45.354330708661422 444.1889763779527698 Td
+(Nota: iPhone y la mayoría de computadoras no sirven para el seguimiento continuo.) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 419.8110236220472302 Td
+(3. Cómo usarlo paso a paso) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 404.2204724409448886 m
+566.6456692913385496 404.2204724409448886 l
+S
+BT
+/F2 10 Tf
+11.5 TL
+0. 0.4 0.549 rg
+45.354330708661422 390.0472440944881782 Td
+(1.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+68.031496062992133 390.0472440944881782 Td
+(Registrar el tag \(si aún no está en el sistema\): ir a BLE Intacsep, detectar el dispositivo, ponerle una etiqueta) Tj
+T* (clara \(ej. “Tarima 1”\) y asignarlo al cliente correcto.) Tj
+ET
+BT
+/F2 10 Tf
+11.5 TL
+0. 0.4 0.549 rg
+45.354330708661422 358.2992125984252425 Td
+(2.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+68.031496062992133 358.2992125984252425 Td
+(Abrir la bitácora correspondiente y entrar a la pestaña BLE.) Tj
+ET
+BT
+/F2 10 Tf
+11.5 TL
+0. 0.4 0.549 rg
+45.354330708661422 339.5905511811023985 Td
+(3.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+68.031496062992133 339.5905511811023985 Td
+(Vincular el tag con el botón + / Nuevo. Puede detectarlo en el momento, elegir uno ya registrado o escribir el ID) Tj
+T* (si lo conoce. Opcionalmente asócielo a un transporte.) Tj
+ET
+BT
+/F2 10 Tf
+11.5 TL
+0. 0.4 0.549 rg
+45.354330708661422 307.8425196850394627 Td
+(4.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+68.031496062992133 307.8425196850394627 Td
+(Para actualizar la ubicación: pulsar «Seguir ubicación», aceptar el GPS y mantener el teléfono desbloqueado,) Tj
+T* (cerca del tag, con esa pantalla abierta.) Tj
+ET
+BT
+/F2 10 Tf
+11.5 TL
+0. 0.4 0.549 rg
+45.354330708661422 276.0944881889764702 Td
+(5.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+68.031496062992133 276.0944881889764702 Td
+(Revisar la tabla \(última detección\) y el mapa. Al terminar, pulsar «Detener».) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 251.7165354330709306 Td
+(4. ¿Cada cuánto se actualiza?) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 236.1259842519686458 m
+566.6456692913385496 236.1259842519686458 l
+S
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 221.9527559055119355 Td
+(Mientras el seguimiento esté activo y el tag se detecte cerca, la ubicación se guarda aproximadamente cada 30) Tj
+T* (segundos \(según la configuración del cliente\). Si no hay seguimiento activo, no habrá actualizaciones nuevas.) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 183.118110236220673 Td
+(5. Qué verá en pantalla) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 167.5275590551182745 m
+566.6456692913385496 167.5275590551182745 l
+S
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 153.3543307086615641 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 153.3543307086615641 Td
+(En la pestaña BLE: lista de tags vinculados, última detección y coordenadas.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 136.9133858267717869 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 136.9133858267717869 Td
+(En el mapa de la bitácora: un marcador del tag si hay ubicación disponible.) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.353 0.392 0.439 rg
+45.354330708661422 120.4724409448820097 Td
+(Si el GPS está denegado, puede verse que el tag fue detectado, pero no aparecerá en el mapa.) Tj
+ET
+BT
+/F2 12 Tf
+13.7999999999999989 TL
+0. 0.4 0.549 rg
+45.354330708661422 96.0944881889764702 Td
+(6. Problemas frecuentes) Tj
+ET
+0.82 0.85 0.88 RG
+0.8503937007874016 w
+45.354330708661422 80.5039370078741143 m
+566.6456692913385496 80.5039370078741143 l
+S
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 66.3307086614173613 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 66.3307086614173613 Td
+(Se vinculó pero no hay ubicación: active «Seguir ubicación», permita GPS y acérquese al tag.) Tj
+ET
+0.82 0.85 0.88 RG
+0.5669291338582678 w
+45.354330708661422 28.3464566929133888 m
+566.6456692913385496 28.3464566929133888 l
+S
+BT
+/F1 8 Tf
+9.1999999999999993 TL
+0.353 0.392 0.439 rg
+45.354330708661422 17.0078740157480297 Td
+(Intacsep — Manual de operadores · Tags BLE) Tj
+ET
+BT
+/F1 8 Tf
+9.1999999999999993 TL
+0.353 0.392 0.439 rg
+551.1256692913385677 17.0078740157480297 Td
+(1 / 2) Tj
+ET
+endstream
+endobj
+5 0 obj
+<</Type /Page
+/Parent 1 0 R
+/Resources 2 0 R
+/MediaBox [0 0 612. 792.]
+/Contents 6 0 R
+>>
+endobj
+6 0 obj
+<<
+/Length 2509
+>>
+stream
+0.8503937007874016 w
+0.82 0.85 0.88 RG
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 746.6456692913385496 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 746.6456692913385496 Td
+(No aparece en el mapa: falta GPS o no se ha detectado el tag recientemente.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 730.2047244094487723 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 730.2047244094487723 Td
+(No detecta el tag: revise Bluetooth, use Chrome en Android y acérquese más.) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+45.354330708661422 713.7637795275589951 Td
+(•) Tj
+ET
+BT
+/F1 10 Tf
+11.5 TL
+0.11 0.137 0.176 rg
+59.5275590551181182 713.7637795275589951 Td
+(El seguimiento se detuvo: al bloquear el teléfono o salir de la pantalla, el escaneo puede parar. Vuelva a pulsar) Tj
+T* («Seguir ubicación».) Tj
+ET
+0.96 0.97 0.98 rg
+0.82 0.85 0.88 RG
+51.0236220472441033 684.2834645669291831 m
+560.9763779527559109 684.2834645669291831 l
+564.1074411014028556 684.2834645669291831 566.6456692913385496 681.7452363769934891 566.6456692913385496 678.6141732283464307 c
+566.6456692913385496 637.795275590551114 l
+566.6456692913385496 634.6642124419041693 563.5146061426916049 632.1259842519684753 560.9763779527559109 632.1259842519684753 c
+51.0236220472441033 632.1259842519684753 l
+47.8925588985970805 632.1259842519684753 45.354330708661422 635.2570474006155337 45.354330708661422 637.795275590551114 c
+45.354330708661422 678.6141732283464307 l
+45.354330708661422 681.7452363769934891 48.4853938573084378 684.2834645669291831 51.0236220472441033 684.2834645669291831 c
+h
+B
+BT
+/F2 9.5 Tf
+10.9249999999999989 TL
+0. 0.4 0.549 rg
+56.6929133858267775 663.0236220472440891 Td
+(Resumen operativo) Tj
+ET
+BT
+/F1 9.5 Tf
+10.9249999999999989 TL
+0.11 0.137 0.176 rg
+56.6929133858267775 648.2834645669290694 Td
+( R e g i s t r a r  !’   V i n c u l a r   a   l a   b i t á c o r a  !’   S e g u i r   u b i c a c i ó n   c o n   e l   t e l é f o n o   c e r c a  !’   R e v i s a r   m a p a / t a b l a  !’   D e t e n e r   a l   f i n a l i z a r .) Tj
+ET
+0.82 0.85 0.88 RG
+0.5669291338582678 w
+45.354330708661422 28.3464566929133888 m
+566.6456692913385496 28.3464566929133888 l
+S
+BT
+/F1 8 Tf
+9.1999999999999993 TL
+0.353 0.392 0.439 rg
+45.354330708661422 17.0078740157480297 Td
+(Intacsep — Manual de operadores · Tags BLE) Tj
+ET
+BT
+/F1 8 Tf
+9.1999999999999993 TL
+0.353 0.392 0.439 rg
+551.1256692913385677 17.0078740157480297 Td
+(2 / 2) Tj
+ET
+endstream
+endobj
+1 0 obj
+<</Type /Pages
+/Kids [3 0 R 5 0 R ]
+/Count 2
+>>
+endobj
+7 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+8 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+9 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+10 0 obj
+<<
+/Type /Font
+/BaseFont /Helvetica-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+11 0 obj
+<<
+/Type /Font
+/BaseFont /Courier
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+12 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+13 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-Oblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+14 0 obj
+<<
+/Type /Font
+/BaseFont /Courier-BoldOblique
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+15 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Roman
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+16 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Bold
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+17 0 obj
+<<
+/Type /Font
+/BaseFont /Times-Italic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+18 0 obj
+<<
+/Type /Font
+/BaseFont /Times-BoldItalic
+/Subtype /Type1
+/Encoding /WinAnsiEncoding
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+19 0 obj
+<<
+/Type /Font
+/BaseFont /ZapfDingbats
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+20 0 obj
+<<
+/Type /Font
+/BaseFont /Symbol
+/Subtype /Type1
+/FirstChar 32
+/LastChar 255
+>>
+endobj
+2 0 obj
+<<
+/ProcSet [/PDF /Text /ImageB /ImageC /ImageI]
+/Font <<
+/F1 7 0 R
+/F2 8 0 R
+/F3 9 0 R
+/F4 10 0 R
+/F5 11 0 R
+/F6 12 0 R
+/F7 13 0 R
+/F8 14 0 R
+/F9 15 0 R
+/F10 16 0 R
+/F11 17 0 R
+/F12 18 0 R
+/F13 19 0 R
+/F14 20 0 R
+>>
+/XObject <<
+>>
+>>
+endobj
+21 0 obj
+<<
+/Producer (jsPDF 2.5.1)
+/CreationDate (D:20261126234737-00'00')
+>>
+endobj
+22 0 obj
+<<
+/Type /Catalog
+/Pages 1 0 R
+/OpenAction [3 0 R /FitH null]
+/PageLayout /OneColumn
+>>
+endobj
+xref
+0 23
+0000000000 65535 f 
+0000010574 00000 n 
+0000012399 00000 n 
+0000000015 00000 n 
+0000000120 00000 n 
+0000007908 00000 n 
+0000008013 00000 n 
+0000010637 00000 n 
+0000010762 00000 n 
+0000010892 00000 n 
+0000011025 00000 n 
+0000011163 00000 n 
+0000011287 00000 n 
+0000011416 00000 n 
+0000011548 00000 n 
+0000011684 00000 n 
+0000011812 00000 n 
+0000011939 00000 n 
+0000012068 00000 n 
+0000012201 00000 n 
+0000012303 00000 n 
+0000012649 00000 n 
+0000012735 00000 n 
+trailer
+<<
+/Size 23
+/Root 22 0 R
+/Info 21 0 R
+/ID [ <3B91E099BE679D317EF9F79783D17CE2> <3B91E099BE679D317EF9F79783D17CE2> ]
+>>
+startxref
+12839
+%%EOF

@@ -45,6 +45,7 @@ const emptyPerms = {
   control_patios_remolques:{create: false, read: false, update: false, delete: false},
   eventos_wialon:         {create: false, read: false, update: false, delete: false},
   map_wialon:             {create: false, read: false, update: false, delete: false},
+  ble_intacsep:           {create: false, read: false, update: false, delete: false},
 };
 
 const emptyFlags = {
@@ -58,7 +59,21 @@ const emptyFlags = {
   plan_telefono: true,
 };
 
-const defaultRole = {name: "", ...emptyPerms, ...emptyFlags};
+const clonePerms = (src = {}) =>
+  Object.fromEntries(
+    Object.keys(emptyPerms).map((key) => [key, {...emptyPerms[key], ...(src[key] || {})}]),
+  );
+
+const buildRoleForm = (role = {}) => ({
+  name: "",
+  ...emptyFlags,
+  ...clonePerms(),
+  ...role,
+  ...clonePerms(role),
+  allowed_clients: Array.isArray(role.allowed_clients) ? [...role.allowed_clients] : [],
+});
+
+const defaultRole = buildRoleForm();
 
 const permLabels = {
   bitacoras:               "Bitácoras",
@@ -92,6 +107,7 @@ const permLabels = {
   reporte_control_patios:  "Control de patios",
   eventos_wialon:          "Alertas Intacsep",
   map_wialon:              "Mapa Intacsep",
+  ble_intacsep:            "BLE Intacsep",
 };
 
 const disabledPerms = {
@@ -111,7 +127,7 @@ const disabledPerms = {
 };
 
 const permSections = [
-  {label: "Monitoreo",                        keys: ["bitacoras","planes_embarque","buscador_plan","control_patios","control_patios_remolques","eventos_wialon","map_wialon"]},
+  {label: "Monitoreo",                        keys: ["bitacoras","planes_embarque","buscador_plan","control_patios","control_patios_remolques","eventos_wialon","map_wialon","ble_intacsep"]},
   {label: "Bitácoras — Datos",                keys: ["bit_detalles","bit_transportes","bit_eventos"]},
   {label: "Bitácoras — Datos de transporte",  keys: ["gps_id","remolque","tracto","operador"]},
   {label: "Catálogos",                        keys: ["tipos_de_monitoreo","eventos","clientes","origenes","destinos","lineas_transporte","operadores"]},
@@ -281,7 +297,7 @@ const RolePage = () => {
   const selectRole = (role) => {
     setIsEditing(false);
     setEditRole(role);
-    setEditRoleData({...defaultRole, ...role});
+    setEditRoleData(buildRoleForm(role));
   };
 
   const handleEditClick = () => {
@@ -289,23 +305,25 @@ const RolePage = () => {
   };
 
   const handleCancelEdit = () => {
-    setEditRoleData({...defaultRole, ...editRole});
+    setEditRoleData(buildRoleForm(editRole));
     setIsEditing(false);
   };
 
   const handleEditSave = async () => {
     try {
+      // Always send a full permission map (incl. ble_intacsep) so nothing is dropped.
+      const payload = buildRoleForm(editRoleData);
       const res = await fetch(`${baseUrl}/roles/${editRole._id}`, {
         method: "PUT",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(editRoleData),
+        body: JSON.stringify(payload),
         credentials: "include",
       });
       if (res.ok) {
         const updated = await res.json();
         setRoles((prev) => prev.map((r) => (r._id === updated._id ? updated : r)));
         setEditRole(updated);
-        setEditRoleData({...defaultRole, ...updated});
+        setEditRoleData(buildRoleForm(updated));
         setIsEditing(false);
         // Sync sidebar cache if editing own role
         if (user?.role === updated.name) {
@@ -326,13 +344,13 @@ const RolePage = () => {
       const res = await fetch(`${baseUrl}/roles`, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(newRole),
+        body: JSON.stringify(buildRoleForm(newRole)),
         credentials: "include",
       });
       if (res.ok) {
         const created = await res.json();
         setRoles((prev) => [...prev, created]);
-        setNewRole(defaultRole);
+        setNewRole(buildRoleForm());
         setShowCreate(false);
         showToast("Rol creado correctamente", "success");
         selectRole(created);
@@ -451,7 +469,7 @@ const RolePage = () => {
         <div className={`content-wrapper ${isSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
           <PageHeader title="Sistema - Roles" onToggleSidebar={() => setIsMobileSidebarOpen(true)}>
             {roleData?.roles?.create && (
-              <button className="new-btn" onClick={() => { setNewRole(defaultRole); setShowCreate(true); }}>
+              <button className="new-btn" onClick={() => { setNewRole(buildRoleForm()); setShowCreate(true); }}>
                 <i className="fa fa-plus"></i>Crear
               </button>
             )}

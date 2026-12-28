@@ -34,6 +34,7 @@ import ControlPatiosDashboard from "./components/PlacaTest/ControlPatiosDashboar
 import ReporteControlPatiosPage from "./components/PlacaTest/ReporteControlPatiosPage";
 import EventosWialonPage from "./components/Wialon/EventosWialonPage";
 import MapWialonPage from "./components/Wialon/MapWialonPage";
+import BleIntacsepPage from "./components/BleIntacsep/BleIntacsepPage";
 
 function App() {
   return (
@@ -71,6 +72,7 @@ function App() {
         <Route path="/reporte-detalle-patios" element={<ReporteControlPatiosPage />} />
         <Route path="/eventos-wialon" element={<EventosWialonPage />} />
         <Route path="/map-wialon" element={<MapWialonPage />} />
+        <Route path="/ble-intacsep" element={<BleIntacsepPage />} />
       </Routes>
     </SidebarProvider>
   );

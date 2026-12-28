@@ -4,6 +4,7 @@ import {useWialon} from "../../context/WialonProvider";
 import Sidebar from "../Sidebar";
 import WialonMap from "../wialon/WialonMap";
 import EventosWialonPanel from "../Wialon/EventosWialonPanel";
+import BitacoraBlePanel from "./BitacoraBlePanel";
 import {FontAwesomeIcon} from "@fortawesome/react-fontawesome";
 import {faPlus} from "@fortawesome/free-solid-svg-icons";
 import {useAuth} from "../../context/AuthContext";
@@ -13,7 +14,7 @@ import CreateTransporteModal from "./Transportes/CreateTransporteModal";
 import WialonNotifPicker, {mergeNotificaciones, reportWialonSync} from "./Transportes/WialonNotifPicker";
 import NewEventModal from "./Eventos/NewEventModal";
 import {generateAuditoriasFromChanges} from "../../utils/auditoria";
-import {getLocationText} from "../../utils/api";
+import {fetchBitacoraBleTags, getLocationText} from "../../utils/api";
 import {convertToUpperCase} from "../../utils/utils";
 import ModalTemplate from "../../components/ModalTemplate"; // make sure path is valid
 import {useSidebar} from "../../context/SidebarContext";
@@ -339,6 +340,16 @@ const BitacoraDetailPage = ({edited}) => {
   const [monitoreos, setMonitoreos] = useState([]);
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState("detalles");
+  const [bleLinkModalOpen, setBleLinkModalOpen] = useState(false);
+  const [bleMapTags, setBleMapTags] = useState([]);
+  const [bleEventSeed, setBleEventSeed] = useState(null);
+  const [bleTrackingUi, setBleTrackingUi] = useState({
+    mode: "idle",
+    needsGesture: false,
+    tagCount: 0,
+    canLeScan: false,
+    optedOut: false,
+  });
   // Lazy-mount heavy tabs once, then keep them mounted (CSS hide) for fast switches.
   const [mountedTabs, setMountedTabs] = useState(() => new Set(["detalles"]));
   const [selectedTransporte, setSelectedTransporte] = useState(null);
@@ -566,6 +577,62 @@ const BitacoraDetailPage = ({edited}) => {
     () => (bitacoraUnitIdsKey ? bitacoraUnitIdsKey.split("|") : []),
     [bitacoraUnitIdsKey]
   );
+
+  const clientBleConfig = useMemo(() => {
+    const norm = (s) => String(s || "").trim().toUpperCase();
+    const clienteName = norm(bitacora?.cliente);
+    const match = clients.find((c) => norm(c.razon_social) === clienteName);
+    const ble = match?.ble || {};
+    const intervalo = Number(ble.posicionIntervaloSeg);
+    return {
+      enabled: !!ble.enabled,
+      eventosEnabled: !!ble.eventosEnabled,
+      posicionIntervaloSeg:
+        Number.isFinite(intervalo) && intervalo >= 5 ? Math.round(intervalo) : 30,
+    };
+  }, [clients, bitacora?.cliente]);
+
+  // Pestaña BLE solo si el cliente tiene "Usar BLE" activo.
+  const showBleTab =
+    clientBleConfig.enabled &&
+    !!(roleData?.bit_detalles?.read || roleData?.bit_transportes?.read);
+
+  // Mount BLE panel early so auto presence can run without visiting the BLE tab first.
+  useEffect(() => {
+    if (!showBleTab) return;
+    setMountedTabs((prev) => {
+      if (prev.has("ble")) return prev;
+      const next = new Set(prev);
+      next.add("ble");
+      return next;
+    });
+  }, [showBleTab]);
+
+  // Map markers when client has "Usar BLE" — eventosEnabled only gates creating bitácora events.
+  const bleMapMarkers = useMemo(() => {
+    if (!clientBleConfig.enabled) return [];
+    return (bleMapTags || [])
+      .map((t) => {
+        const last = t.lastSighting || {};
+        const lat = last.lat ?? t.lat ?? null;
+        const lng = last.lng ?? t.lng ?? null;
+        return {
+          bleId: t.bleId,
+          label: t.label || t.name || t.bleId,
+          folioBle: t.placa || null,
+          placa: t.placa || null,
+          txIntervalSeg: t.txIntervalSeg ?? null,
+          transporteId: t.transporteId || null,
+          transporteInternalId: t.transporteInternalId || null,
+          lat,
+          lng,
+          seenAt: last.seenAt || t.seenAt || null,
+          accuracy: last.accuracy ?? null,
+          rssi: last.rssi ?? null,
+        };
+      })
+      .filter((t) => t.lat != null && t.lng != null);
+  }, [bleMapTags, clientBleConfig.enabled]);
 
   const handleEditTransporte = async () => {
     const selected = selectedTransporte;
@@ -1174,6 +1241,35 @@ const BitacoraDetailPage = ({edited}) => {
     }
   }, [bitacora?.cliente]);
 
+  // BLE tags for mapa — show whenever client has "Usar BLE".
+  useEffect(() => {
+    if (!clientBleConfig.enabled || !bitacora?._id) {
+      setBleMapTags([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const data = await fetchBitacoraBleTags(bitacora._id);
+        if (!cancelled) setBleMapTags(data?.tags || []);
+      } catch (err) {
+        console.warn("BLE map tags load failed:", err);
+        if (!cancelled) setBleMapTags([]);
+      }
+    };
+    load();
+    const intervalMs = Math.max(5, clientBleConfig.posicionIntervaloSeg || 30) * 1000;
+    const timer = setInterval(load, intervalMs);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    clientBleConfig.enabled,
+    clientBleConfig.posicionIntervaloSeg,
+    bitacora?._id,
+  ]);
+
   // Update edited_bitacora when origenes and destinos are loaded
   useEffect(() => {
     if (bitacora && origenes.length > 0 && destinos.length > 0) {
@@ -1749,9 +1845,31 @@ const BitacoraDetailPage = ({edited}) => {
                 <FontAwesomeIcon icon={faPlus} /> Nuevo
               </button>
             )}
+            {activeTab === "ble" &&
+              showBleTab &&
+              (roleData?.bit_transportes?.update ||
+                roleData?.bit_detalles?.update ||
+                roleData?.bit_transportes?.create) && (
+              <button className="new-btn" onClick={() => setBleLinkModalOpen(true)}>
+                <i className="fa fa-plus"></i> Nuevo
+              </button>
+            )}
           </PageHeader>
 
           <div className="content-area">
+            {showBleTab &&
+              bleTrackingUi.tagCount > 0 &&
+              bleTrackingUi.canLeScan &&
+              bleTrackingUi.mode !== "le" &&
+              bleTrackingUi.needsGesture &&
+              !bleTrackingUi.optedOut && (
+                <div className="alert alert-info py-2 small mb-3" role="status">
+                  <strong>Seguimiento BLE:</strong> toca esta pantalla (o «Activar» en el
+                  banner) para iniciar la detección. Chrome lo pide una vez; luego sigue en
+                  cualquier página de Intacsep mientras la sesión esté abierta y el teléfono
+                  desbloqueado.
+                </div>
+              )}
             {/* Tab Navigation */}
             <div className="modern-tabs">
               {roleData?.bit_detalles?.read && (
@@ -1789,6 +1907,15 @@ const BitacoraDetailPage = ({edited}) => {
                   onClick={() => handleTabClick("alertas_wialon")}>
                   <span className="tab-title">Alertas Intacsep</span>
                   <span className="tab-subtitle">{bitacoraUnitIds.length} GPS</span>
+                </button>
+              )}
+
+              {showBleTab && (
+                <button
+                  className={`tab-button ${activeTab === "ble" ? "active" : ""}`}
+                  onClick={() => handleTabClick("ble")}>
+                  <span className="tab-title">BLE</span>
+                  <span className="tab-subtitle">Tags de la bitácora</span>
                 </button>
               )}
             </div>
@@ -2288,58 +2415,77 @@ const BitacoraDetailPage = ({edited}) => {
                   {mountedTabs.has("mapa_eventos") ? (
                     <div
                       className={`mapa-eventos-split${
-                        roleData?.map_wialon?.read && roleData?.bit_eventos?.read
+                        (roleData?.map_wialon?.read ||
+                          (clientBleConfig.enabled && roleData?.bit_eventos?.read)) &&
+                        roleData?.bit_eventos?.read
                           ? ""
                           : " mapa-eventos-split--single"
                       }`}>
-                      {roleData?.map_wialon?.read && (
+                      {(roleData?.map_wialon?.read ||
+                        (clientBleConfig.enabled && roleData?.bit_eventos?.read)) && (
                         <div className="mapa-eventos-split__map">
-                          {bitacoraUnitIds.length === 0 ? (
+                          {bitacoraUnitIds.length === 0 &&
+                          !(clientBleConfig.enabled && bleMapMarkers.length > 0) ? (
                             <div className="eventos-empty">
                               <i className="fa fa-map-marked-alt"></i>
-                              <p>Sin GPS asociados a los transportes de esta bitácora.</p>
+                              <p>
+                                {clientBleConfig.enabled
+                                  ? "Sin GPS ni tags BLE con posición en esta bitácora."
+                                  : "Sin GPS asociados a los transportes de esta bitácora."}
+                              </p>
                             </div>
                           ) : (
                             <div className="wialon-tab-mapa">
                               <div className="wialon-tab-mapa__toolbar">
-                                <input
-                                  type="text"
-                                  className="wialon-map-search"
-                                  placeholder="Buscar unidad..."
-                                  value={mapaWialonSearch}
-                                  onChange={(e) => setMapaWialonSearch(e.target.value)}
-                                />
-                                {mapCompliance && (
-                                  <div className="wialon-tab-mapa__summary" aria-live="polite">
+                                {roleData?.map_wialon?.read && (
+                                  <input
+                                    type="text"
+                                    className="wialon-map-search"
+                                    placeholder="Buscar unidad..."
+                                    value={mapaWialonSearch}
+                                    onChange={(e) => setMapaWialonSearch(e.target.value)}
+                                  />
+                                )}
+                                <div className="wialon-tab-mapa__summary" aria-live="polite">
+                                  {mapCompliance && (
                                     <span className="wialon-tab-mapa__chip">
                                       {mapCompliance.unitCount} GPS
                                     </span>
+                                  )}
+                                  {clientBleConfig.enabled && bleMapMarkers.length > 0 && (
                                     <span className="wialon-tab-mapa__chip">
-                                      {mapCompliance.zoneCount} geocerca
-                                      {mapCompliance.zoneCount === 1 ? "" : "s"}
+                                      {bleMapMarkers.length} BLE
                                     </span>
-                                    {mapCompliance.okCount > 0 && (
-                                      <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--ok">
-                                        {mapCompliance.okCount} en ruta
+                                  )}
+                                  {mapCompliance && (
+                                    <>
+                                      <span className="wialon-tab-mapa__chip">
+                                        {mapCompliance.zoneCount} geocerca
+                                        {mapCompliance.zoneCount === 1 ? "" : "s"}
                                       </span>
-                                    )}
-                                    {mapCompliance.breachCount > 0 && (
-                                      <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--breach">
-                                        {mapCompliance.breachCount} fuera
-                                      </span>
-                                    )}
-                                    {mapCompliance.emptyReason === "no_zones" && (
-                                      <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--muted">
-                                        Sin geocercas vinculadas a alertas
-                                      </span>
-                                    )}
-                                    {mapCompliance.error && (
-                                      <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--breach">
-                                        No se pudo cargar cumplimiento
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
+                                      {mapCompliance.okCount > 0 && (
+                                        <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--ok">
+                                          {mapCompliance.okCount} en ruta
+                                        </span>
+                                      )}
+                                      {mapCompliance.breachCount > 0 && (
+                                        <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--breach">
+                                          {mapCompliance.breachCount} fuera
+                                        </span>
+                                      )}
+                                      {mapCompliance.emptyReason === "no_zones" && (
+                                        <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--muted">
+                                          Sin geocercas vinculadas a alertas
+                                        </span>
+                                      )}
+                                      {mapCompliance.error && (
+                                        <span className="wialon-tab-mapa__chip wialon-tab-mapa__chip--breach">
+                                          No se pudo cargar cumplimiento
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
                               </div>
                               <WialonMap
                                 searchTerm={mapaWialonSearch}
@@ -2347,6 +2493,15 @@ const BitacoraDetailPage = ({edited}) => {
                                 isActive={activeTab === "mapa_eventos"}
                                 className="wialon-map-wrapper--embedded"
                                 onComplianceChange={setMapCompliance}
+                                bleMarkers={clientBleConfig.enabled ? bleMapMarkers : null}
+                                onBleRegisterEvent={
+                                  clientBleConfig.eventosEnabled && roleData?.bit_eventos?.create
+                                    ? (tag) => {
+                                        setBleEventSeed(tag);
+                                        setModalOpen(true);
+                                      }
+                                    : null
+                                }
                               />
                             </div>
                           )}
@@ -2414,6 +2569,36 @@ const BitacoraDetailPage = ({edited}) => {
                   ) : null}
                 </div>
               )}
+
+              {showBleTab && (
+                <div className={`tab-pane-modern ${activeTab === "ble" ? "active" : ""}`}>
+                  {/* Keep mounted after first visit so «Seguir ubicación» survives tab switches. */}
+                  {mountedTabs.has("ble") && bitacora?._id ? (
+                    <BitacoraBlePanel
+                      bitacoraMongoId={bitacora._id}
+                      canEdit={!!(roleData?.bit_transportes?.update || roleData?.bit_detalles?.update || roleData?.bit_transportes?.create)}
+                      linkModalOpen={bleLinkModalOpen}
+                      onLinkModalOpenChange={setBleLinkModalOpen}
+                      eventosEnabled={clientBleConfig.eventosEnabled}
+                      posicionIntervaloSeg={clientBleConfig.posicionIntervaloSeg}
+                      onTrackingStateChange={setBleTrackingUi}
+                      onSightingPosted={(lastSighting) => {
+                        if (!lastSighting?.bleId) return;
+                        setBleMapTags((prev) =>
+                          (prev || []).map((t) =>
+                            t.bleId === lastSighting.bleId
+                              ? {...t, lastSighting}
+                              : t,
+                          ),
+                        );
+                      }}
+                      onTagsChanged={(tags) => {
+                        if (Array.isArray(tags)) setBleMapTags(tags);
+                      }}
+                    />
+                  ) : null}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2421,9 +2606,17 @@ const BitacoraDetailPage = ({edited}) => {
 
       <NewEventModal
         show={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={() => {
+          setModalOpen(false);
+          setBleEventSeed(null);
+        }}
         edited={edited}
         eventTypes={eventTypes}
+        bleTags={clientBleConfig.eventosEnabled ? bleMapMarkers : []}
+        initialBlePosition={bleEventSeed}
+        initialTransporteId={
+          bleEventSeed?.transporteId || bleEventSeed?.transporteInternalId || null
+        }
         onEventAdded={async (fromModal) => {
           if (fromModal?.wialonSync) {
             reportWialonSync(fromModal.wialonSync, showToast);
@@ -2434,6 +2627,7 @@ const BitacoraDetailPage = ({edited}) => {
           const latest = fromModal || (await fetchEventos());
           await handleFinish(latest);
           setModalOpen(false);
+          setBleEventSeed(null);
         }}
       />
 

@@ -39,6 +39,8 @@ import RemolqueVisita from "./models/RemolqueVisita.js";
 import PatioEntryEvent from "./models/PatioEntryEvent.js";
 import PatioExitEvent from "./models/PatioExitEvent.js";
 import PatioAnomaly from "./models/PatioAnomaly.js";
+import BleTag from "./models/BleTag.js";
+import BleSighting from "./models/BleSighting.js";
 import wialonIntegrationService from "./services/wialonIntegrationService.js";
 import telemetryService from "./services/telemetryService.js";
 import {
@@ -4440,6 +4442,24 @@ app.put("/users/:id", async (req, res) => {
 
 
 //CLIENTS
+const DEFAULT_CLIENT_BLE = {
+  enabled: false,
+  eventosEnabled: false,
+  posicionIntervaloSeg: 30,
+};
+
+const normalizeClientBleConfig = (raw) => {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let intervalo = Number(src.posicionIntervaloSeg);
+  if (!Number.isFinite(intervalo)) intervalo = DEFAULT_CLIENT_BLE.posicionIntervaloSeg;
+  intervalo = Math.max(5, Math.min(3600, Math.round(intervalo)));
+  return {
+    enabled: !!src.enabled,
+    eventosEnabled: !!src.eventosEnabled,
+    posicionIntervaloSeg: intervalo,
+  };
+};
+
 // Get all clients
 app.get("/clients", async (req, res) => {
   try {
@@ -4487,8 +4507,9 @@ app.post("/clients", async (req, res) => {
     await ClienteSequence.findByIdAndUpdate("clienteSequence", { $max: { seq: maxId } }, { upsert: true });
     const numericId = await getNextClienteSequence();
     const ID_Cliente = numericId.toString().padStart(5, "0");
-    const excludeFields = ['_id', 'createdAt', 'updatedAt', 'numericId', 'ID_Cliente'];
+    const excludeFields = ['_id', 'createdAt', 'updatedAt', 'numericId', 'ID_Cliente', 'ble'];
     const clientData = { ...convertToUpperCase(req.body, excludeFields), numericId, ID_Cliente };
+    clientData.ble = normalizeClientBleConfig(req.body.ble);
 
     const client = new Client(clientData);
     const newClient = await client.save();
@@ -4508,8 +4529,9 @@ app.put("/clients/:id", async (req, res) => {
     const oldData = prevClient.toObject();
 
     // Convertir campos de texto a mayúsculas antes de actualizar
-    const excludeFields = ['_id', 'createdAt', 'updatedAt', 'numericId'];
+    const excludeFields = ['_id', 'createdAt', 'updatedAt', 'numericId', 'ble'];
     const uppercaseData = convertToUpperCase(req.body, excludeFields);
+    uppercaseData.ble = normalizeClientBleConfig(req.body.ble);
 
     const updatedClient = await Client.findByIdAndUpdate(req.params.id, uppercaseData, { new: true });
     await auditUpdate({ oldData, newData: req.body, modelId: req.params.id, user: req.session.user || {}, seccion: "Cliente" });
@@ -4645,11 +4667,15 @@ app.put("/roles/:id", async (req, res) => {
     const prevRole = await Role.findById(req.params.id);
     if (!prevRole) return res.status(404).json({ message: "Role not found" });
     const oldData = prevRole.toObject();
-    const updatedRole = await Role.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-      runValidators: true,
-    });
-    await auditUpdate({ oldData, newData: req.body, modelId: req.params.id, user: req.session.user || {}, seccion: "Rol" });
+
+    // Strip immutable / operator-conflicting keys; $set so nested perms (e.g. ble_intacsep) persist.
+    const { _id, __v, createdAt, ...rest } = req.body || {};
+    const updatedRole = await Role.findByIdAndUpdate(
+      req.params.id,
+      { $set: rest },
+      { new: true, runValidators: true }
+    );
+    await auditUpdate({ oldData, newData: rest, modelId: req.params.id, user: req.session.user || {}, seccion: "Rol" });
 
     if (!updatedRole) {
       return res.status(404).json({ message: "Role not found" });
@@ -10092,6 +10118,641 @@ app.delete("/remolque-visitas/:id", async (req, res) => {
     if (!deleted) return res.status(404).json({ error: "Record not found" });
     res.json({ message: "Deleted successfully" });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── BLE tags (registry) + sightings (presence reports) ───────────────────────
+
+const attachLastSightings = async (tags) => {
+  if (!tags?.length) return [];
+  const bleIds = tags.map((t) => t.bleId);
+  const latest = await BleSighting.aggregate([
+    { $match: { bleId: { $in: bleIds } } },
+    { $sort: { seenAt: -1 } },
+    {
+      $group: {
+        _id: "$bleId",
+        seenAt: { $first: "$seenAt" },
+        rssi: { $first: "$rssi" },
+        lat: { $first: "$lat" },
+        lng: { $first: "$lng" },
+        accuracy: { $first: "$accuracy" },
+        source: { $first: "$source" },
+      },
+    },
+  ]);
+  const byId = Object.fromEntries(latest.map((s) => [s._id, s]));
+  return tags.map((t) => {
+    const plain = typeof t.toObject === "function" ? t.toObject() : { ...t };
+    const last = byId[plain.bleId];
+    return {
+      ...plain,
+      lastSighting: last
+        ? {
+            seenAt: last.seenAt,
+            rssi: last.rssi,
+            lat: last.lat,
+            lng: last.lng,
+            accuracy: last.accuracy,
+            source: last.source,
+          }
+        : null,
+    };
+  });
+};
+
+const normClienteName = (s) => String(s || "").trim().toUpperCase();
+
+app.get("/ble-tags", async (req, res) => {
+  try {
+    const { active, unassigned, bitacora, cliente } = req.query;
+    const query = {};
+    if (active === "true") query.active = true;
+    if (active === "false") query.active = false;
+    if (unassigned === "true") {
+      query.$or = [{ bitacora: null }, { bitacora: { $exists: false } }];
+    }
+    if (bitacora) {
+      if (mongoose.Types.ObjectId.isValid(bitacora)) {
+        query.bitacora = bitacora;
+      } else {
+        query.bitacoraId = String(bitacora).trim();
+      }
+    }
+    if (cliente) {
+      const clienteName = normClienteName(cliente);
+      // Restrict to tags assigned to this client (legacy tags without cliente excluded).
+      const escaped = clienteName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      query.cliente = {$regex: new RegExp(`^${escaped}$`, "i")};
+    }
+    const tags = await BleTag.find(query).sort({ updatedAt: -1 });
+    const withSightings = await attachLastSightings(tags);
+    res.json(withSightings);
+  } catch (err) {
+    console.error("Error fetching ble-tags:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/ble-tags", async (req, res) => {
+  try {
+    const bleId = String(req.body.bleId || "").trim();
+    const label = String(req.body.label || "").trim();
+    const cliente = req.body.cliente ? normClienteName(req.body.cliente) : null;
+    if (!bleId) return res.status(400).json({ error: "bleId is required" });
+    if (!label) return res.status(400).json({ error: "label is required" });
+    if (!cliente) return res.status(400).json({ error: "cliente is required" });
+
+    const registeredBy =
+      req.session?.user?.email ||
+      req.session?.user?.username ||
+      req.body.registeredBy ||
+      null;
+
+    let clienteId = null;
+    let clientDoc = null;
+    if (req.body.clienteId && mongoose.Types.ObjectId.isValid(req.body.clienteId)) {
+      clientDoc = await Client.findById(req.body.clienteId).select("_id ble razon_social");
+    }
+    if (!clientDoc) {
+      clientDoc = await Client.findOne({
+        razon_social: { $regex: new RegExp(`^${cliente.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
+      }).select("_id ble razon_social");
+    }
+    if (!clientDoc) {
+      return res.status(400).json({ error: `Cliente «${cliente}» no encontrado` });
+    }
+    if (!clientDoc.ble?.enabled) {
+      return res.status(400).json({
+        error: `El cliente «${clientDoc.razon_social || cliente}» no tiene BLE activado`,
+      });
+    }
+    clienteId = clientDoc._id;
+
+    const TX_STATUS = new Set(["unknown", "configured", "programmed_gatt", "programmed_manual"]);
+    const hasTxIntervalField = Object.prototype.hasOwnProperty.call(req.body, "txIntervalSeg");
+    const hasTxStatusField = Object.prototype.hasOwnProperty.call(req.body, "txIntervalStatus");
+
+    const payload = {
+      bleId,
+      label,
+      name: req.body.name ? String(req.body.name).trim() : null,
+      placa: req.body.placa ? String(req.body.placa).trim().toUpperCase() : null,
+      cliente: normClienteName(clientDoc.razon_social || cliente),
+      clienteId,
+      transporteId: req.body.transporteId ? String(req.body.transporteId).trim() : null,
+      transporteInternalId: req.body.transporteInternalId
+        ? String(req.body.transporteInternalId).trim()
+        : null,
+      notes: req.body.notes ? String(req.body.notes).trim() : null,
+      active: req.body.active !== false,
+      registeredBy,
+    };
+
+    if (hasTxIntervalField) {
+      if (req.body.txIntervalSeg == null || req.body.txIntervalSeg === "") {
+        payload.txIntervalSeg = null;
+      } else {
+        const n = Number(req.body.txIntervalSeg);
+        if (!Number.isFinite(n) || n < 1 || n > 60) {
+          return res.status(400).json({ error: "txIntervalSeg must be between 1 and 60 seconds" });
+        }
+        payload.txIntervalSeg = Math.round(n);
+      }
+    }
+
+    if (hasTxStatusField && TX_STATUS.has(String(req.body.txIntervalStatus))) {
+      payload.txIntervalStatus = String(req.body.txIntervalStatus);
+    } else if (hasTxIntervalField && payload.txIntervalSeg != null && !hasTxStatusField) {
+      payload.txIntervalStatus = "configured";
+    }
+
+    const statusNow = payload.txIntervalStatus;
+    if (req.body.txIntervalProgrammedAt) {
+      const d = new Date(req.body.txIntervalProgrammedAt);
+      if (!Number.isNaN(d.getTime())) payload.txIntervalProgrammedAt = d;
+    } else if (statusNow === "programmed_gatt" || statusNow === "programmed_manual") {
+      payload.txIntervalProgrammedAt = new Date();
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, "txIntervalProgrammedBy")) {
+      payload.txIntervalProgrammedBy = String(req.body.txIntervalProgrammedBy || "").trim() || null;
+    } else if (statusNow === "programmed_gatt" || statusNow === "programmed_manual") {
+      payload.txIntervalProgrammedBy = registeredBy;
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, "txIntervalLastError")) {
+      payload.txIntervalLastError = String(req.body.txIntervalLastError || "").trim() || null;
+    } else if (statusNow === "programmed_gatt" || statusNow === "programmed_manual") {
+      payload.txIntervalLastError = null;
+    }
+
+    if (req.body.bitacora && mongoose.Types.ObjectId.isValid(req.body.bitacora)) {
+      const bit = await Bitacora.findById(req.body.bitacora).select("bitacora_id");
+      if (!bit) return res.status(404).json({ error: "Bitácora no encontrada" });
+      payload.bitacora = bit._id;
+      payload.bitacoraId = bit.bitacora_id;
+      payload.linkedAt = new Date();
+      payload.linkedBy = registeredBy;
+    } else if (req.body.bitacoraId) {
+      payload.bitacoraId = String(req.body.bitacoraId).trim();
+    }
+
+    const tag = await BleTag.findOneAndUpdate(
+      { bleId },
+      { $set: payload },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+    res.status(201).json(tag);
+  } catch (err) {
+    console.error("Error upserting ble-tag:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Tags linked to a bitácora + inherited context (cliente, transportes, GPS). */
+app.get("/bitacoras/:id/ble-tags", async (req, res) => {
+  try {
+    const bit = await Bitacora.findById(req.params.id).select(
+      "bitacora_id cliente status monitoreo transportes folio_servicio linea_transporte"
+    );
+    if (!bit) return res.status(404).json({ error: "Bitácora no encontrada" });
+
+    const tags = await BleTag.find({ bitacora: bit._id, active: true }).sort({ linkedAt: -1, updatedAt: -1 });
+    const withSightings = await attachLastSightings(tags);
+
+    const transportes = (bit.transportes || []).map((t) => ({
+      id: t.id,
+      internalId: t.internalId,
+      lineaTransporte: t.lineaTransporte,
+      operador: t.operador,
+      tractoPlaca: t.tracto?.placa || null,
+      remolquePlaca: t.remolque?.placa || null,
+      gpsUnits: (t.gpsUnits || []).map((g) => ({
+        wialonId: g.wialonId,
+        name: g.name,
+      })),
+    }));
+
+    res.json({
+      context: {
+        bitacoraMongoId: bit._id,
+        bitacora_id: bit.bitacora_id,
+        cliente: bit.cliente,
+        status: bit.status,
+        monitoreo: bit.monitoreo,
+        folio_servicio: bit.folio_servicio,
+        linea_transporte: bit.linea_transporte,
+        transportes,
+      },
+      tags: withSightings,
+    });
+  } catch (err) {
+    console.error("Error fetching bitácora ble-tags:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Link an existing tag (or create+link) to this bitácora. Inherits bitácora context via relation. */
+app.post("/bitacoras/:id/ble-tags", async (req, res) => {
+  try {
+    const bit = await Bitacora.findById(req.params.id);
+    if (!bit) return res.status(404).json({ error: "Bitácora no encontrada" });
+
+    const bleId = String(req.body.bleId || "").trim();
+    if (!bleId) return res.status(400).json({ error: "bleId is required" });
+
+    const actor =
+      req.session?.user?.email ||
+      req.session?.user?.username ||
+      null;
+
+    let transporteId = req.body.transporteId ? String(req.body.transporteId).trim() : null;
+    let transporteInternalId = req.body.transporteInternalId
+      ? String(req.body.transporteInternalId).trim()
+      : null;
+
+    if (transporteInternalId || transporteId) {
+      const match = (bit.transportes || []).find(
+        (t) =>
+          (transporteInternalId && t.internalId === transporteInternalId) ||
+          (transporteId && t.id === transporteId)
+      );
+      if (!match) {
+        return res.status(400).json({ error: "Transporte no pertenece a esta bitácora" });
+      }
+      transporteInternalId = match.internalId || transporteInternalId;
+      transporteId = match.id || transporteId;
+    }
+
+    // Client must have BLE enabled to link tags on its bitácoras.
+    let clientDoc = null;
+    if (bit.cliente) {
+      clientDoc = await Client.findOne({
+        razon_social: {
+          $regex: new RegExp(
+            `^${normClienteName(bit.cliente).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+            "i"
+          ),
+        },
+      }).select("_id ble razon_social");
+      if (clientDoc && !clientDoc.ble?.enabled) {
+        return res.status(403).json({
+          error: `El cliente «${bit.cliente}» no tiene BLE activado`,
+        });
+      }
+    }
+
+    let tag = await BleTag.findOne({ bleId });
+    if (!tag) {
+      const label = String(req.body.label || "").trim();
+      if (!label) {
+        return res.status(400).json({
+          error: "label is required when creating a new tag on this bitácora",
+        });
+      }
+      tag = new BleTag({
+        bleId,
+        label,
+        name: req.body.name ? String(req.body.name).trim() : null,
+        placa: req.body.placa ? String(req.body.placa).trim().toUpperCase() : null,
+        cliente: bit.cliente ? normClienteName(clientDoc?.razon_social || bit.cliente) : null,
+        clienteId: clientDoc?._id || null,
+        registeredBy: actor,
+        active: true,
+      });
+    } else if (req.body.label) {
+      tag.label = String(req.body.label).trim();
+    }
+
+    // Tag assigned to a client can only be used on bitácoras of that client.
+    if (
+      tag.cliente &&
+      bit.cliente &&
+      normClienteName(tag.cliente) !== normClienteName(bit.cliente)
+    ) {
+      return res.status(403).json({
+        error: `El tag pertenece al cliente «${tag.cliente}» y no puede usarse en «${bit.cliente}»`,
+      });
+    }
+
+    if (tag.bitacora && String(tag.bitacora) !== String(bit._id)) {
+      return res.status(409).json({
+        error: `El tag ya está vinculado a otra bitácora (${tag.bitacoraId || tag.bitacora})`,
+      });
+    }
+
+    tag.bitacora = bit._id;
+    tag.bitacoraId = bit.bitacora_id;
+    if (bit.cliente) {
+      tag.cliente = normClienteName(clientDoc?.razon_social || bit.cliente);
+      if (clientDoc?._id) tag.clienteId = clientDoc._id;
+    }
+    tag.transporteId = transporteId;
+    tag.transporteInternalId = transporteInternalId;
+    tag.linkedAt = new Date();
+    tag.linkedBy = actor;
+    tag.active = true;
+    if (req.body.placa) tag.placa = String(req.body.placa).trim().toUpperCase();
+    if (req.body.name) tag.name = String(req.body.name).trim();
+
+    await tag.save();
+    const [enriched] = await attachLastSightings([tag]);
+    res.status(201).json(enriched);
+  } catch (err) {
+    console.error("Error linking ble-tag to bitácora:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Unlink tag from bitácora (keeps tag in global registry). */
+app.delete("/bitacoras/:id/ble-tags/:bleId", async (req, res) => {
+  try {
+    const bit = await Bitacora.findById(req.params.id).select("_id bitacora_id");
+    if (!bit) return res.status(404).json({ error: "Bitácora no encontrada" });
+
+    const bleId = decodeURIComponent(req.params.bleId);
+    const tag = await BleTag.findOne({ bleId, bitacora: bit._id });
+    if (!tag) return res.status(404).json({ error: "Tag no vinculado a esta bitácora" });
+
+    tag.bitacora = null;
+    tag.bitacoraId = null;
+    tag.transporteId = null;
+    tag.transporteInternalId = null;
+    tag.linkedAt = null;
+    tag.linkedBy = null;
+    await tag.save();
+
+    res.json({ message: "Tag desvinculado de la bitácora", bleId });
+  } catch (err) {
+    console.error("Error unlinking ble-tag from bitácora:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/ble-tags/:bleId", async (req, res) => {
+  try {
+    const bleId = decodeURIComponent(req.params.bleId);
+    const deleted = await BleTag.findOneAndDelete({ bleId });
+    if (!deleted) return res.status(404).json({ error: "Tag not found" });
+    res.json({ message: "Tag deleted", bleId });
+  } catch (err) {
+    console.error("Error deleting ble-tag:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/ble-sightings", async (req, res) => {
+  try {
+    const limit = Math.min(parseInt(req.query.limit || "100", 10) || 100, 500);
+    const query = {};
+    if (req.query.bleId) query.bleId = String(req.query.bleId).trim();
+    if (req.query.since) {
+      const since = new Date(req.query.since);
+      if (!Number.isNaN(since.getTime())) query.seenAt = { $gte: since };
+    }
+    const sightings = await BleSighting.find(query).sort({ seenAt: -1 }).limit(limit);
+    res.json(sightings);
+  } catch (err) {
+    console.error("Error fetching ble-sightings:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const bleToNum = (v) => {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+const formatBleEventSeenAt = (date) => {
+  try {
+    return new Date(date).toLocaleString("es-MX", {
+      dateStyle: "short",
+      timeStyle: "medium",
+      hour12: false,
+    });
+  } catch {
+    return String(date || "");
+  }
+};
+
+/**
+ * Optionally append a bitácora evento from a BLE sighting.
+ * Guarded by client.ble.eventosEnabled + coords + linked bitácora.
+ * Dedupes recent auto-events for the same tag so continuous LE scan cannot flood.
+ */
+const maybeCreateBleBitacoraEvent = async ({
+  tag,
+  sighting,
+  reportedBy,
+  createEvent,
+}) => {
+  if (!createEvent || !tag?.bitacora) return { created: false, reason: "not_requested_or_unlinked" };
+  if (sighting.lat == null || sighting.lng == null) {
+    return { created: false, reason: "missing_coords" };
+  }
+
+  let clientDoc = null;
+  if (tag.clienteId) {
+    clientDoc = await Client.findById(tag.clienteId).select("ble razon_social");
+  }
+  if (!clientDoc && tag.cliente) {
+    clientDoc = await Client.findOne({
+      razon_social: new RegExp(`^${String(tag.cliente).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+    }).select("ble razon_social");
+  }
+  if (!clientDoc?.ble?.eventosEnabled) {
+    return { created: false, reason: "eventos_disabled" };
+  }
+
+  const bitacora = await Bitacora.findOne({
+    _id: tag.bitacora,
+    deleted: { $ne: true },
+  });
+  if (!bitacora) return { created: false, reason: "bitacora_missing" };
+
+  const intervaloSeg = Math.max(5, Number(clientDoc.ble?.posicionIntervaloSeg) || 30);
+  // Keep bitácora usable: at most one BLE auto-event per tag per report interval (min 5 min).
+  const minGapMs = Math.max(intervaloSeg, 300) * 1000;
+  const cutoff = Date.now() - minGapMs;
+  const recentBleEvent = (bitacora.eventos || []).find((ev) => {
+    const sameTag =
+      (ev?.metadata?.bleId && String(ev.metadata.bleId) === String(tag.bleId)) ||
+      (ev?.transportes || []).some(
+        (t) => t?.registro?.fuente_ble && String(t.registro.fuente_ble) === String(tag.bleId)
+      );
+    if (!sameTag) return false;
+    const created = ev.createdAt ? new Date(ev.createdAt).getTime() : 0;
+    return created >= cutoff;
+  });
+  if (recentBleEvent) return { created: false, reason: "deduped" };
+
+  let transporte = null;
+  if (tag.transporteInternalId || tag.transporteId) {
+    transporte = (bitacora.transportes || []).find(
+      (t) =>
+        (tag.transporteInternalId && t.internalId === tag.transporteInternalId) ||
+        (tag.transporteId && t.id === tag.transporteId)
+    );
+  }
+  if (!transporte && (bitacora.transportes || []).length === 1) {
+    transporte = bitacora.transportes[0];
+  }
+
+  const label = tag.label || tag.bleId;
+  const seenAt = sighting.seenAt || new Date();
+  const registro = {
+    ubicacion: `BLE ${label}`.trim(),
+    duracion: "",
+    ultimo_posicionamiento: formatBleEventSeenAt(seenAt),
+    velocidad: "",
+    coordenadas: `${sighting.lat}, ${sighting.lng}`,
+    fuente_ble: tag.bleId,
+    folio_ble: tag.placa || null,
+  };
+
+  const transportePayload = transporte
+    ? {
+        id: transporte.id,
+        internalId: transporte.internalId,
+        remolque: transporte.remolque,
+        tracto: transporte.tracto,
+        lineaTransporte: transporte.lineaTransporte,
+        operador: transporte.operador,
+        telefono: transporte.telefono,
+        gpsUnits: transporte.gpsUnits || [],
+        registro,
+        gpsData: [
+          {
+            wialonId: transporte.gpsUnits?.[0]?.wialonId,
+            name: transporte.gpsUnits?.[0]?.name || label,
+            data: {
+              ubicacion: registro.ubicacion,
+              duracion: registro.duracion,
+              ultimo_posicionamiento: registro.ultimo_posicionamiento,
+              velocidad: registro.velocidad,
+              coordenadas: registro.coordenadas,
+            },
+          },
+        ],
+      }
+    : {
+        id: `BLE_${tag.bleId}`.slice(0, 80),
+        remolque: {},
+        tracto: {},
+        gpsUnits: [],
+        registro,
+        gpsData: [
+          {
+            name: label,
+            data: {
+              ubicacion: registro.ubicacion,
+              ultimo_posicionamiento: registro.ultimo_posicionamiento,
+              coordenadas: registro.coordenadas,
+            },
+          },
+        ],
+      };
+
+  const lastIdx = bitacora.eventos.length - 1;
+  if (lastIdx >= 0) {
+    const prev = bitacora.eventos[lastIdx];
+    const elapsed = Date.now() - new Date(prev.createdAt).getTime();
+    const windowMs = (prev.frecuencia || 0) * 60000;
+    prev.isFrecuenciaMet = elapsed <= windowMs;
+    bitacora.markModified("eventos");
+  }
+
+  bitacora.eventos.push({
+    nombre: "Detección BLE",
+    descripcion: `Presencia del tag ${label} (${tag.bleId})`,
+    registrado_por: reportedBy || "BLE",
+    frecuencia: 0,
+    transportes: [transportePayload],
+    metadata: {
+      source: "ble",
+      bleId: tag.bleId,
+      sightingId: sighting._id?.toString?.() || null,
+      rssi: sighting.rssi ?? null,
+      accuracy: sighting.accuracy ?? null,
+    },
+  });
+
+  await bitacora.save();
+  return { created: true, reason: "ok" };
+};
+
+app.post("/ble-sightings", async (req, res) => {
+  try {
+    const bleId = String(req.body.bleId || "").trim();
+    if (!bleId) return res.status(400).json({ error: "bleId is required" });
+
+    const tag = await BleTag.findOne({ bleId, active: true });
+    const reportedBy =
+      req.session?.user?.email ||
+      req.session?.user?.username ||
+      req.body.reportedBy ||
+      null;
+
+    const seenAt = req.body.seenAt ? new Date(req.body.seenAt) : new Date();
+    const sourceRaw = String(req.body.source || "phone").trim();
+    const allowed = ["phone", "requestDevice", "leScan", "mock", "gateway", "unknown"];
+    const source = allowed.includes(sourceRaw) ? sourceRaw : "unknown";
+
+    const sighting = await BleSighting.create({
+      bleId,
+      bleTag: tag?._id || null,
+      label: tag?.label || req.body.label || null,
+      rssi: bleToNum(req.body.rssi),
+      lat: bleToNum(req.body.lat),
+      lng: bleToNum(req.body.lng),
+      accuracy: bleToNum(req.body.accuracy),
+      seenAt: Number.isNaN(seenAt.getTime()) ? new Date() : seenAt,
+      source,
+      reportedBy,
+    });
+
+    let eventResult = { created: false, reason: "not_requested" };
+    try {
+      eventResult = await maybeCreateBleBitacoraEvent({
+        tag,
+        sighting,
+        reportedBy,
+        createEvent: !!req.body.createEvent,
+      });
+    } catch (eventErr) {
+      // Sighting is already durable; never fail the presence write because of event side-effects.
+      console.error("BLE bitácora event from sighting failed:", eventErr);
+      eventResult = { created: false, reason: "event_error", error: eventErr.message };
+    }
+
+    const payload = typeof sighting.toObject === "function" ? sighting.toObject() : sighting;
+    res.status(201).json({
+      ...payload,
+      bleEventCreated: !!eventResult.created,
+      bleEventReason: eventResult.reason || null,
+    });
+  } catch (err) {
+    console.error("Error creating ble-sighting:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete("/ble-sightings", async (req, res) => {
+  try {
+    const bleId = req.query.bleId ? String(req.query.bleId).trim() : "";
+    const clearAll = String(req.query.all || "") === "1" || String(req.query.all || "") === "true";
+    if (!bleId && !clearAll) {
+      return res.status(400).json({ error: "bleId query param is required (or all=1)" });
+    }
+    const filter = bleId ? { bleId } : {};
+    const result = await BleSighting.deleteMany(filter);
+    res.json({ message: "Sightings cleared", deletedCount: result.deletedCount });
+  } catch (err) {
+    console.error("Error clearing ble-sightings:", err);
     res.status(500).json({ error: err.message });
   }
 });

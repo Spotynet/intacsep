@@ -24,7 +24,55 @@ const tMatch = (a, b) =>
 
 const isManualTransporte = (t) => !t.gpsUnits || t.gpsUnits.length === 0;
 
-const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacoraId: propBitacoraId, initialTransporteId}) => {
+const formatBleSeenAt = (iso) => {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleString("es-MX", {
+      dateStyle: "short",
+      timeStyle: "medium",
+      hour12: false,
+    });
+  } catch {
+    return String(iso);
+  }
+};
+
+const buildRegistroFromBleTag = (tag) => {
+  if (!tag || tag.lat == null || tag.lng == null) return null;
+  const seenMs = tag.seenAt ? new Date(tag.seenAt).getTime() : NaN;
+  const duracion = Number.isFinite(seenMs)
+    ? (() => {
+        const seconds = Math.max(0, Math.floor((Date.now() - seenMs) / 1000));
+        if (seconds < 60) return `Hace ${seconds}s`;
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) return `Hace ${minutes}m`;
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) return `Hace ${hours}h`;
+        return `Hace ${Math.floor(hours / 24)}d`;
+      })()
+    : "";
+  return {
+    ubicacion: `BLE ${tag.label || tag.bleId || ""}`.trim(),
+    duracion,
+    ultimo_posicionamiento: formatBleSeenAt(tag.seenAt),
+    velocidad: "",
+    coordenadas: `${Number(tag.lat)}, ${Number(tag.lng)}`,
+    fuente_ble: tag.bleId || null,
+    folio_ble: tag.folioBle || tag.placa || null,
+  };
+};
+
+const NewEventModal = ({
+  show,
+  onClose,
+  edited,
+  eventTypes,
+  onEventAdded,
+  bitacoraId: propBitacoraId,
+  initialTransporteId,
+  bleTags = [],
+  initialBlePosition = null,
+}) => {
   const [bitacora, setBitacora] = useState(null);
   const {id: paramsId} = useParams();
   const id = propBitacoraId || paramsId;
@@ -34,6 +82,7 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
   const [transportes, setTransportes] = useState([]);
   const {getUnitById} = useWialon();
   const [openTransportId, setOpenTransportId] = useState(null);
+  const [selectedBleId, setSelectedBleId] = useState(null);
 
   const toggleCollapse = (id) => {
     setOpenTransportId(openTransportId === id ? null : id);
@@ -65,6 +114,71 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
     if (show && id) fetchBitacora();
   }, [show, id]);
 
+  useEffect(() => {
+    if (!show) {
+      setSelectedBleId(null);
+      return;
+    }
+    if (initialBlePosition?.bleId) {
+      setSelectedBleId(initialBlePosition.bleId);
+    }
+  }, [show, initialBlePosition?.bleId]);
+
+  const bleTagOptions = useMemo(
+    () =>
+      (bleTags || [])
+        .filter((t) => t?.bleId && t.lat != null && t.lng != null)
+        .map((t) => ({
+          value: t.bleId,
+          label: `${t.label || t.bleId}${t.folioBle || t.placa ? ` · ${t.folioBle || t.placa}` : ""}`,
+        })),
+    [bleTags],
+  );
+
+  const selectedBleTag = useMemo(() => {
+    if (!selectedBleId) return null;
+    return (
+      (bleTags || []).find((t) => t.bleId === selectedBleId) ||
+      (initialBlePosition?.bleId === selectedBleId ? initialBlePosition : null)
+    );
+  }, [bleTags, selectedBleId, initialBlePosition]);
+
+  const applyBlePositionToTransportes = (tag, list) => {
+    const registro = buildRegistroFromBleTag(tag);
+    if (!registro || !list?.length) return list || [];
+    // Apply BLE coords to every gpsData slot so other Wialon units on the
+    // same transporte cannot leave their live positions in the saved event.
+    return list.map((t) => ({
+      ...t,
+      registro: {
+        ...(t.registro || {}),
+        ...registro,
+      },
+      gpsData:
+        t.gpsData?.length > 0
+          ? t.gpsData.map((g) => ({
+              ...g,
+              data: {
+                ...(g.data || {}),
+                ...registro,
+              },
+            }))
+          : t.gpsData,
+    }));
+  };
+
+  useEffect(() => {
+    if (!show || !selectedBleTag) return;
+    setNewEvent((prev) => {
+      if (!prev.transportes?.length) return prev;
+      return {
+        ...prev,
+        transportes: applyBlePositionToTransportes(selectedBleTag, prev.transportes),
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBleTag?.bleId, selectedBleTag?.lat, selectedBleTag?.lng, selectedBleTag?.seenAt, show]);
+
   const fetchBitacora = async () => {
     try {
       const response = await fetch(`${baseUrl}/bitacora/${id}`, {
@@ -90,17 +204,43 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
         setBitacora(targetBitacora);
         setTransportes(targetTransportes);
 
-        // Pre-select unit if provided and available
-        if (initialTransporteId) {
-          const match = targetTransportes.find(t => String(t.id) === String(initialTransporteId));
-          if (match) {
-            // Need to set bitacora first so handleCheckboxChange finds it
-            // We use a slight delay or pass the bitacora directly to the function
-            setTimeout(() => {
-               handleCheckboxChange({ target: { value: String(match.id), checked: true } }, targetBitacora);
-               setOpenTransportId(match.id);
-            }, 100);
-          }
+        // Pre-select the linked transporte when provided (BLE seed or explicit id).
+        // Never fall back to openTransportes[0] — that picks the wrong unit in
+        // multi-transporte bitácoras.
+        const cierreEventos =
+          targetBitacora?.eventos?.filter(
+            (evento) => evento.nombre?.toLowerCase() === "cierre de servicio",
+          ) || [];
+        const openTransportes = (targetTransportes || []).filter(
+          (transporte) =>
+            !cierreEventos.some((ev) =>
+              (ev.transportes || []).some((t) => tMatch(t, transporte)),
+            ),
+        );
+        const linkedId =
+          initialTransporteId ||
+          initialBlePosition?.transporteId ||
+          initialBlePosition?.transporteInternalId ||
+          null;
+        const matchLinked = (t, id) =>
+          String(t.id) === String(id) ||
+          (t.internalId != null && String(t.internalId) === String(id));
+        const match = linkedId
+          ? openTransportes.find((t) => matchLinked(t, linkedId))
+          : null;
+        if (match) {
+          const bleSeed =
+            initialBlePosition?.bleId && initialBlePosition.lat != null
+              ? initialBlePosition
+              : null;
+          setTimeout(() => {
+            handleCheckboxChange(
+              {target: {value: String(match.id), checked: true}},
+              targetBitacora,
+              bleSeed,
+            );
+            setOpenTransportId(match.internalId || match.id);
+          }, 100);
         }
       } else {
         console.error("Failed to fetch bitácora:", response.statusText);
@@ -198,7 +338,16 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
     return await Promise.all(gpsDataPromises);
   };
 
-  const handleCheckboxChange = async (e, manualBitacora = null) => {
+  const resolveSelectedBleTag = (override) => {
+    if (override !== undefined) return override;
+    if (!selectedBleId) return null;
+    return (
+      (bleTags || []).find((t) => t.bleId === selectedBleId) ||
+      (initialBlePosition?.bleId === selectedBleId ? initialBlePosition : null)
+    );
+  };
+
+  const handleCheckboxChange = async (e, manualBitacora = null, bleTagOverride = undefined) => {
     const {value, checked} = e.target;
     const transporteId = value;
 
@@ -261,9 +410,16 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
       updatedTransportes = updatedTransportes.filter((t) => !tMatch(t, transporteCopy));
     }
 
+    // bleTagOverride (e.g. initialBlePosition from map seed) avoids the race
+    // where selectedBleId is still null in the auto-select setTimeout closure.
+    const bleTag = resolveSelectedBleTag(bleTagOverride);
+    const withBle = bleTag
+      ? applyBlePositionToTransportes(bleTag, updatedTransportes)
+      : updatedTransportes;
+
     setNewEvent((prev) => ({
       ...prev,
-      transportes: updatedTransportes,
+      transportes: withBle,
     }));
   };
 
@@ -627,6 +783,32 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
             </div>
           </div>
 
+          {bleTagOptions.length > 0 && (
+            <div className="mb-4">
+              <Select
+                label="Posición desde tag BLE"
+                options={bleTagOptions}
+                value={selectedBleId || ""}
+                onChange={(v) => setSelectedBleId(v || null)}
+                placeholder="Usar última posición del tag…"
+                clearable
+              />
+              {selectedBleTag && (
+                <div className="mt-2 small text-muted">
+                  {selectedBleTag.label || selectedBleTag.bleId}
+                  {" · "}
+                  {Number(selectedBleTag.lat).toFixed(5)}, {Number(selectedBleTag.lng).toFixed(5)}
+                  {selectedBleTag.seenAt
+                    ? ` · ${formatBleSeenAt(selectedBleTag.seenAt)}`
+                    : ""}
+                  {newEvent.transportes.length === 0
+                    ? " — selecciona un transporte para aplicar la posición."
+                    : " — aplicada a los transportes seleccionados."}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="row">
             <div className="col-md-7 mb-4">
               <Select
@@ -770,11 +952,16 @@ const NewEventModal = ({show, onClose, edited, eventTypes, onEventAdded, bitacor
             {mapUnitIds.length > 0
               ? ` · ${mapUnitIds.length} GPS`
               : ""}
+            {bleTagOptions.length > 0
+              ? ` · ${bleTagOptions.length} BLE`
+              : ""}
           </div>
-          {mapUnitIds.length > 0 ? (
+          {mapUnitIds.length > 0 || bleTagOptions.length > 0 ? (
             <WialonMap
               unitIds={mapUnitIds}
               className="wialon-map-wrapper--embedded"
+              bleMarkers={bleTags}
+              onBleRegisterEvent={(tag) => setSelectedBleId(tag.bleId)}
             />
           ) : (
             <div className="new-event-modal-split__map-empty">
