@@ -14,6 +14,12 @@ import { useId } from "react";
  *   className    — string (extra classes on wrapper)
  *   readOnly     — bool
  *   autoComplete — string
+ *   autoFocus    — bool
+ *   inputRef     — ref forwarded to the native input
+ *   onKeyDown    — (e) => void
+ *   spellCheck   — bool
+ *   autoCapitalize — string
+ *   inputMode    — string
  */
 export const TextInput = ({
   label,
@@ -29,6 +35,12 @@ export const TextInput = ({
   readOnly = false,
   autoComplete,
   maxLength,
+  autoFocus = false,
+  inputRef,
+  onKeyDown,
+  spellCheck,
+  autoCapitalize,
+  inputMode,
 }) => {
   const autoId = useId();
   const inputId = id || autoId;
@@ -37,6 +49,7 @@ export const TextInput = ({
     <div className={`ptext${disabled ? " ptext--disabled" : ""}${className ? ` ${className}` : ""}`}>
       {label && <span className="ptext__label">{label}</span>}
       <input
+        ref={inputRef}
         id={inputId}
         type={type}
         name={name}
@@ -49,6 +62,11 @@ export const TextInput = ({
         readOnly={readOnly}
         autoComplete={autoComplete}
         maxLength={maxLength}
+        autoFocus={autoFocus}
+        onKeyDown={onKeyDown}
+        spellCheck={spellCheck}
+        autoCapitalize={autoCapitalize}
+        inputMode={inputMode}
       />
     </div>
   );

@@ -1,17 +1,15 @@
 import {useEffect, useMemo, useRef, useState} from "react";
 import Sidebar from "../Sidebar";
 import PageHeader from "../PageHeader";
-import CellBadge from "../CellBadge";
+import FilterBar from "../FilterBar";
 import {Select} from "../Select";
-import {TextInput} from "../TextInput";
+import CellBadge from "../CellBadge";
 import {useAuth} from "../../context/AuthContext";
 import {useSidebar} from "../../context/SidebarContext";
 import {useNavigate} from "react-router-dom";
 import {
-  clearBleSightings,
   createBleSighting,
   deleteBleTag,
-  fetchBleSightings,
   fetchBleTags,
   fetchClients,
   upsertBleTag,
@@ -19,48 +17,30 @@ import {
 import {
   getBluetoothSupport,
   getPhoneGps,
-  pickBluetoothDevice,
-  resolveLinkedBleId,
   startLeScan,
 } from "./bleScan";
 import {canAttemptBleProgram, programBleTxInterval} from "./bleProgram";
+import {
+  findAdvertisementForMac,
+  findTagByMac,
+  formatMacAddress,
+  isMacTagId,
+  macTagId,
+  parseMacAddress,
+  suggestClosestBeacon,
+} from "./bleMac";
+import {matchDeviceToRegisteredTag} from "./blePresenceLogic";
+import BleQrScanner from "./BleQrScanner";
+import BleTagRegisterWizard from "./BleTagRegisterWizard";
+import BleTagInventoryList from "./BleTagInventoryList";
 
-const NEAR_RSSI = -70;
-const SIGHTING_TTL_MS = 2 * 60 * 1000;
 /** Min gap between DB writes per tag during continuous scan. */
 const SIGHTING_POST_THROTTLE_MS = 5000;
 const PERM_KEY = "ble_intacsep";
 
-const TX_STATUS_LABEL = {
-  unknown: "Sin definir",
-  configured: "Configurado",
-  programmed_gatt: "Programado GATT",
-  programmed_manual: "Programado HC Connect",
-};
-
-const formatTime = (iso) => {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
-};
-
-const formatCoords = (lat, lng, accuracy) => {
-  if (lat == null || lng == null) return "—";
-  const acc = accuracy != null ? ` (±${Math.round(accuracy)} m)` : "";
-  return `${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}${acc}`;
-};
-
 const normalizeTag = (tag) => ({
   ...tag,
   registeredAt: tag.registeredAt || tag.createdAt || null,
-});
-
-const normalizeSighting = (s) => ({
-  ...s,
-  seenAt: s.seenAt || s.createdAt || null,
 });
 
 const BleIntacsepPage = () => {
@@ -72,8 +52,9 @@ const BleIntacsepPage = () => {
   const support = useMemo(() => getBluetoothSupport(), []);
   const [roleData, setRoleData] = useState(null);
   const [clients, setClients] = useState([]);
+  const [clientsLoading, setClientsLoading] = useState(false);
+  const [clientsError, setClientsError] = useState("");
   const [registry, setRegistry] = useState([]);
-  const [sightings, setSightings] = useState([]);
   const [loadingDb, setLoadingDb] = useState(true);
   const [nearby, setNearby] = useState({});
   const [gps, setGps] = useState(null);
@@ -88,13 +69,28 @@ const BleIntacsepPage = () => {
   const [cliente, setCliente] = useState("");
   const [txIntervalSeg, setTxIntervalSeg] = useState("");
   const [manualBleId, setManualBleId] = useState("");
+  const [macInput, setMacInput] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const [macSearchActive, setMacSearchActive] = useState(false);
   const [programmingBleId, setProgrammingBleId] = useState(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState(1);
+  const [existingTag, setExistingTag] = useState(null);
+  const [bindSuggested, setBindSuggested] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [query, setQuery] = useState("");
+  const [clienteFilter, setClienteFilter] = useState("");
+  const [assignment, setAssignment] = useState("");
 
   const stopScanRef = useRef(null);
   const gpsRef = useRef(null);
+  const nearbyRef = useRef({});
+  const macSearchRef = useRef("");
   const registryRef = useRef(registry);
   const clientsByNameRef = useRef({});
   const lastPostRef = useRef({});
+  const wizardOpenRef = useRef(false);
+  const labelRef = useRef("");
 
   const canCreate = !!roleData?.[PERM_KEY]?.create;
   const canUpdate = !!roleData?.[PERM_KEY]?.update;
@@ -114,6 +110,12 @@ const BleIntacsepPage = () => {
     [bleClients],
   );
 
+  useEffect(() => {
+    if (wizardOpen && wizardStep === 2 && !cliente && clientOptions.length === 1) {
+      setCliente(clientOptions[0].value);
+    }
+  }, [wizardOpen, wizardStep, cliente, clientOptions]);
+
   const selectedClientBle = useMemo(() => {
     const match = bleClients.find((c) => c.razon_social === cliente);
     const intervalo = Number(match?.ble?.posicionIntervaloSeg);
@@ -125,7 +127,6 @@ const BleIntacsepPage = () => {
   }, [bleClients, cliente]);
 
   const clientsByName = useMemo(() => {
-    // Tags store cliente uppercased; match case-insensitively for throttle / eventos.
     const map = {};
     for (const c of clients) {
       if (!c.razon_social) continue;
@@ -139,15 +140,19 @@ const BleIntacsepPage = () => {
     clientsByNameRef.current = clientsByName;
   }, [clientsByName]);
 
+  useEffect(() => {
+    wizardOpenRef.current = wizardOpen;
+  }, [wizardOpen]);
+
+  useEffect(() => {
+    labelRef.current = label;
+  }, [label]);
+
   const loadFromDb = async () => {
     setLoadingDb(true);
     try {
-      const [tags, rows] = await Promise.all([
-        fetchBleTags(),
-        fetchBleSightings({limit: 100}),
-      ]);
+      const tags = await fetchBleTags();
       setRegistry((tags || []).map(normalizeTag));
-      setSightings((rows || []).map(normalizeSighting));
     } catch (err) {
       setErrorMsg(err?.message || "No se pudo cargar datos BLE desde la DB.");
     } finally {
@@ -172,6 +177,19 @@ const BleIntacsepPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const loadClients = async (role = roleData) => {
+    if (!role) return;
+    setClientsLoading(true);
+    setClientsError("");
+    try {
+      setClients((await fetchClients(role, {throwOnError: true})) || []);
+    } catch {
+      setClientsError("No se pudieron cargar los clientes.");
+    } finally {
+      setClientsLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!user?.role) return;
     fetch(`${baseUrl}/roles/${user.role}`, {credentials: "include"})
@@ -182,10 +200,10 @@ const BleIntacsepPage = () => {
           return;
         }
         setRoleData(role);
-        const list = await fetchClients(role);
-        setClients(list || []);
+        await loadClients(role);
       })
       .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, baseUrl, navigate]);
 
   useEffect(() => {
@@ -202,25 +220,45 @@ const BleIntacsepPage = () => {
     return map;
   }, [registry]);
 
-  const nearbyList = useMemo(() => {
-    return Object.values(nearby).sort((a, b) => {
-      const ar = a.rssi ?? -999;
-      const br = b.rssi ?? -999;
-      return br - ar;
-    });
-  }, [nearby]);
+  const inventoryStats = useMemo(() => {
+    const linked = registry.filter((t) => t.bitacora || t.bitacoraId).length;
+    return {
+      total: registry.length,
+      linked,
+      free: registry.length - linked,
+    };
+  }, [registry]);
 
-  const presenceRows = useMemo(() => {
-    const cutoff = Date.now() - SIGHTING_TTL_MS;
-    const latest = {};
-    for (const s of sightings) {
-      if (!registryById[s.bleId]) continue;
-      if (!latest[s.bleId]) latest[s.bleId] = s;
-    }
-    return Object.values(latest)
-      .filter((s) => new Date(s.seenAt).getTime() >= cutoff)
-      .sort((a, b) => new Date(b.seenAt) - new Date(a.seenAt));
-  }, [sightings, registryById]);
+  const inventoryClientOptions = useMemo(() => {
+    const names = [...new Set(registry.map((t) => t.cliente).filter(Boolean))].sort();
+    return names.map((name) => ({value: name, label: name}));
+  }, [registry]);
+
+  const filteredRegistry = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return registry.filter((tag) => {
+      if (q) {
+        const hay = [tag.label, tag.mac, tag.placa, tag.cliente, tag.bleId, tag.bitacoraId, tag.name]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (clienteFilter && String(tag.cliente || "") !== clienteFilter) return false;
+      const linked = !!(tag.bitacora || tag.bitacoraId);
+      if (assignment === "free" && linked) return false;
+      if (assignment === "linked" && !linked) return false;
+      return true;
+    });
+  }, [registry, query, clienteFilter, assignment]);
+
+  const hasActiveFilters = !!(query || clienteFilter || assignment);
+
+  const clearFilters = () => {
+    setQuery("");
+    setClienteFilter("");
+    setAssignment("");
+  };
 
   const stopAllScans = () => {
     if (stopScanRef.current) {
@@ -239,7 +277,6 @@ const BleIntacsepPage = () => {
     if (Number.isFinite(appSeg) && appSeg >= 5) candidates.push(Math.round(appSeg));
     if (Number.isFinite(txSeg) && txSeg >= 1) candidates.push(Math.round(txSeg));
     if (!candidates.length) return SIGHTING_POST_THROTTLE_MS;
-    // Do not report faster than the tag is expected to advertise (or app report cadence).
     return Math.max(...candidates) * 1000;
   };
 
@@ -249,23 +286,14 @@ const BleIntacsepPage = () => {
     const last = lastPostRef.current[key] || 0;
     const throttleMs = throttleMsForTag(key);
     if (now - last < throttleMs) {
-      setSightings((prev) => [sighting, ...prev].slice(0, 100));
       return;
     }
     lastPostRef.current[key] = now;
 
-    setSightings((prev) => [sighting, ...prev].slice(0, 100));
     try {
       const tag = registryRef.current.find((t) => t.bleId === sighting.bleId);
       const eventosEnabled = !!clientsByNameRef.current[tag?.cliente]?.ble?.eventosEnabled;
-      const saved = await createBleSighting({...sighting, createEvent: eventosEnabled});
-      setSightings((prev) => {
-        const normalized = normalizeSighting(saved);
-        const withoutOptimistic = prev.filter(
-          (s) => !(s.bleId === sighting.bleId && s.seenAt === sighting.seenAt && !s._id),
-        );
-        return [normalized, ...withoutOptimistic].slice(0, 100);
-      });
+      await createBleSighting({...sighting, createEvent: eventosEnabled});
     } catch (err) {
       delete lastPostRef.current[key];
       console.error("BLE sighting save failed:", err);
@@ -275,22 +303,39 @@ const BleIntacsepPage = () => {
 
   const ingestDevices = (devices, {recordSightings = true} = {}) => {
     const nowIso = new Date().toISOString();
-    const registeredIds = new Set(registryRef.current.map((t) => t.bleId));
-
     setNearby((prev) => {
       const next = {...prev};
       for (const d of devices) {
-        const linkedId = resolveLinkedBleId(d, registeredIds) || d.bleId;
+        const registered = matchDeviceToRegisteredTag(d, registryRef.current);
+        const linkedId = registered?.bleId || d.bleId;
         next[linkedId] = {...d, bleId: linkedId, seenAt: d.seenAt || nowIso};
       }
+      nearbyRef.current = next;
       return next;
     });
+
+    const macQuery = macSearchRef.current;
+    if (macQuery) {
+      const macHit = findAdvertisementForMac(Object.values(nearbyRef.current), macQuery);
+      if (macHit) {
+        setSelectedBleId(macHit.bleId);
+        setManualBleId("");
+        setMacSearchActive(false);
+        setBindSuggested(false);
+        macSearchRef.current = "";
+        if (!labelRef.current) {
+          setLabel(macHit.name && macHit.name !== "BLE device" ? macHit.name : "");
+        }
+        setStatusMsg(`MAC ${macQuery} enlazada con ${macHit.bleId}`);
+      }
+    }
 
     if (!recordSightings) return;
 
     const currentGps = gpsRef.current;
     for (const d of devices) {
-      const bleId = resolveLinkedBleId(d, registeredIds);
+      const registered = matchDeviceToRegisteredTag(d, registryRef.current);
+      const bleId = registered?.bleId;
       if (!bleId) continue;
       const sighting = {
         bleId,
@@ -319,25 +364,6 @@ const BleIntacsepPage = () => {
     setStatusMsg("GPS actualizado.");
   };
 
-  const handlePickDevice = async () => {
-    setErrorMsg("");
-    try {
-      setStatusMsg("Abriendo selector Bluetooth…");
-      const device = await pickBluetoothDevice();
-      ingestDevices([device], {recordSightings: true});
-      setSelectedBleId(device.bleId);
-      if (!label) setLabel(device.name || "");
-      setStatusMsg(`Dispositivo elegido: ${device.name || device.bleId}`);
-    } catch (err) {
-      if (err?.name === "NotFoundError") {
-        setStatusMsg("Selección cancelada.");
-      } else {
-        setErrorMsg(err?.message || "No se pudo elegir el dispositivo.");
-        setStatusMsg("");
-      }
-    }
-  };
-
   const handleStartLeScan = async () => {
     setErrorMsg("");
     stopAllScans();
@@ -358,59 +384,246 @@ const BleIntacsepPage = () => {
     }
   };
 
-  const handleStopScan = () => {
-    stopAllScans();
-    setStatusMsg("Escaneo detenido.");
-  };
-
-  const handleSelectNearby = (device) => {
+  const bindMacToNearbyDevice = (mac, device, {suggested = false} = {}) => {
+    if (!device) return false;
+    setMacInput(mac);
     setSelectedBleId(device.bleId);
     setManualBleId("");
-    if (!label) setLabel(device.name || "");
+    setMacSearchActive(false);
+    setExistingTag(registryById[device.bleId] || null);
+    setBindSuggested(suggested);
+    macSearchRef.current = "";
+    if (!label) setLabel(device.name && device.name !== "BLE device" ? device.name : mac);
+    setStatusMsg(
+      suggested
+        ? `No apareció la MAC en el anuncio. Tomé el iBeacon más cercano (${device.rssi ?? "?"} dBm). Confirma que es el tag de la mano.`
+        : `MAC ${mac} enlazada con ${device.bleId}`,
+    );
+    return true;
   };
 
-  const effectiveBleId = (manualBleId.trim() || selectedBleId).trim();
+  /** Identify the tag by its printed MAC when no advertisement can be linked. */
+  const identifyByMacOnly = (mac, note) => {
+    setMacInput(mac);
+    setSelectedBleId(macTagId(mac));
+    setManualBleId("");
+    setMacSearchActive(false);
+    setBindSuggested(false);
+    setExistingTag(null);
+    macSearchRef.current = "";
+    setStatusMsg(note);
+  };
+
+  const handleMacInput = (value) => {
+    setMacInput(value);
+    const nextMac = formatMacAddress(value);
+    const currentMac = formatMacAddress(macInput);
+    if (nextMac && currentMac && nextMac === currentMac) return;
+    if (!selectedBleId && !existingTag && !bindSuggested && !macSearchActive) {
+      if (errorMsg) setErrorMsg("");
+      return;
+    }
+    setSelectedBleId("");
+    setManualBleId("");
+    setExistingTag(null);
+    setBindSuggested(false);
+    setMacSearchActive(false);
+    macSearchRef.current = "";
+    setStatusMsg("");
+    setErrorMsg("");
+  };
+
+  const handleFindByMac = async (rawMac) => {
+    const mac = formatMacAddress(rawMac || macInput);
+    if (!mac) {
+      setErrorMsg("Escribe o escanea una MAC válida, por ejemplo F0:C8:AA:BB:CC:DD.");
+      return;
+    }
+    setErrorMsg("");
+    setMacInput(mac);
+    setExistingTag(null);
+    setBindSuggested(false);
+    const already = findTagByMac(registryRef.current, mac);
+    if (already) {
+      setSelectedBleId(already.bleId);
+      setManualBleId("");
+      setMacSearchActive(false);
+      macSearchRef.current = "";
+      setExistingTag(already);
+      setStatusMsg(`MAC ${mac} ya está en inventario como «${already.label}».`);
+      return;
+    }
+    if (!support.canLeScan) {
+      identifyByMacOnly(mac, `MAC ${mac} lista.`);
+      return;
+    }
+    macSearchRef.current = mac;
+    setMacSearchActive(true);
+    if (scanMode !== "le") {
+      await handleStartLeScan();
+      if (!stopScanRef.current) {
+        setErrorMsg("");
+        identifyByMacOnly(mac, `MAC ${mac} lista.`);
+        return;
+      }
+    }
+    const nearbyNow = Object.values(nearbyRef.current);
+    const exact = findAdvertisementForMac(nearbyNow, mac);
+    if (exact) {
+      bindMacToNearbyDevice(mac, exact);
+      return;
+    }
+    setStatusMsg(
+      `Buscando ${mac}. Chrome no muestra la MAC: acerca el tag al teléfono y espera el anuncio iBeacon.`,
+    );
+    window.setTimeout(() => {
+      if (macSearchRef.current !== mac) return;
+      const later = Object.values(nearbyRef.current);
+      const matched = findAdvertisementForMac(later, mac);
+      if (matched) {
+        bindMacToNearbyDevice(mac, matched);
+        return;
+      }
+      const closest = suggestClosestBeacon(later);
+      if (closest) {
+        bindMacToNearbyDevice(mac, closest, {suggested: true});
+        return;
+      }
+      identifyByMacOnly(mac, `No vi el anuncio de ${mac} cerca. Se registrará por su MAC.`);
+    }, 4000);
+  };
+
+  const handleQrMac = (mac) => {
+    setQrOpen(false);
+    void handleFindByMac(mac);
+  };
+
+  const effectiveBleId = (() => {
+    const id = (manualBleId.trim() || selectedBleId).trim();
+    // A raw MAC is not a radio id; store it under the stable mac: form instead.
+    if (id && !isMacTagId(id) && parseMacAddress(id) && !nearby[id]) return macTagId(id);
+    return id;
+  })();
+
+  const resetRegisterForm = () => {
+    setLabel("");
+    setFolioBle("");
+    setMacInput("");
+    setSelectedBleId("");
+    setManualBleId("");
+    setCliente("");
+    setTxIntervalSeg("");
+    setExistingTag(null);
+    setBindSuggested(false);
+    setMacSearchActive(false);
+    macSearchRef.current = "";
+  };
+
+  const openWizard = () => {
+    resetRegisterForm();
+    setWizardStep(1);
+    setErrorMsg("");
+    setStatusMsg("");
+    setWizardOpen(true);
+    void loadClients();
+  };
+
+  const closeWizard = () => {
+    setWizardOpen(false);
+    setQrOpen(false);
+    setWizardStep(1);
+    resetRegisterForm();
+    stopAllScans();
+  };
+
+  const handleWizardBack = () => {
+    setErrorMsg("");
+    setWizardStep(1);
+    stopAllScans();
+  };
+
+  const handleConfirmBind = () => {
+    if (existingTag) return;
+    if (!effectiveBleId) {
+      setErrorMsg("Identifica el tag antes de continuar.");
+      return;
+    }
+    setBindSuggested(false);
+    setStatusMsg("");
+    setWizardStep(2);
+  };
+
+  const handleRejectBind = () => {
+    const mac = formatMacAddress(macInput);
+    if (mac) {
+      stopAllScans();
+      identifyByMacOnly(mac, `Se registrará ${mac} por su MAC; se enlazará cuando el tag sea detectado.`);
+      return;
+    }
+    setSelectedBleId("");
+    setManualBleId("");
+    setBindSuggested(false);
+    setStatusMsg("Sigue buscando. Acerca solo el tag que vas a registrar.");
+  };
 
   const handleRegister = async () => {
     setErrorMsg("");
     if (!canRegister) {
       setErrorMsg("No tienes permiso para registrar tags BLE.");
-      return;
+      return false;
     }
-    if (!effectiveBleId) {
-      setErrorMsg("Escanea o elige un tag, o pega el ID manualmente.");
-      return;
+    if (existingTag) {
+      setErrorMsg(`MAC ya registrada en «${existingTag.label}».`);
+      return false;
+    }
+    const typedMac = formatMacAddress(macInput);
+    const bleId = effectiveBleId || (typedMac ? macTagId(typedMac) : "");
+    if (!bleId) {
+      setErrorMsg("Escanea el QR, escribe la MAC, o elige el tag en la lista iBeacon.");
+      return false;
     }
     if (!label.trim()) {
       setErrorMsg("La etiqueta es obligatoria.");
-      return;
+      return false;
     }
     if (!cliente) {
       setErrorMsg("Selecciona el cliente al que se asignará el tag.");
-      return;
+      return false;
     }
-    const nearbyHit = nearby[effectiveBleId];
+    const nearbyHit = nearby[bleId];
+    if (macInput.trim() && !typedMac) {
+      setErrorMsg("MAC inválida. Usa 12 caracteres hex, ej. F0:C8:AA:BB:CC:DD.");
+      return false;
+    }
+    const mac = isMacTagId(bleId) ? formatMacAddress(bleId) : typedMac;
+    const macOwner = mac ? findTagByMac(registryRef.current, mac) : null;
+    if (macOwner && macOwner.bleId !== bleId) {
+      setErrorMsg(`La MAC ${mac} ya está registrada en «${macOwner.label}».`);
+      return false;
+    }
     const norm = (s) => String(s || "").trim().toUpperCase();
     const clientDoc = clients.find((c) => norm(c.razon_social) === norm(cliente));
     if (!clientDoc?.ble?.enabled) {
       setErrorMsg("El cliente seleccionado no tiene BLE activado.");
-      return;
+      return false;
     }
     let parsedTx = null;
     if (String(txIntervalSeg).trim() !== "") {
       const n = Number(txIntervalSeg);
       if (!Number.isFinite(n) || n < 1 || n > 60) {
         setErrorMsg("Intervalo de transmisión debe ser entre 1 y 60 segundos.");
-        return;
+        return false;
       }
       parsedTx = Math.round(n);
     }
     try {
+      setSaving(true);
       setStatusMsg("Guardando tag en inventario…");
       const saved = await upsertBleTag({
-        bleId: effectiveBleId,
+        bleId,
         label: label.trim(),
         placa: folioBle.trim() || null,
+        mac: mac || null,
         cliente: norm(clientDoc.razon_social || cliente),
         clienteId: clientDoc?._id || null,
         name: nearbyHit?.name || null,
@@ -423,15 +636,15 @@ const BleIntacsepPage = () => {
         return [normalized, ...rest];
       });
       setStatusMsg(`Registrado en inventario: ${normalized.label}`);
-      setLabel("");
-      setFolioBle("");
-      setCliente("");
-      setTxIntervalSeg("");
-      setManualBleId("");
-      setSelectedBleId("");
+      closeWizard();
+      setStatusMsg(`Registrado en inventario: ${normalized.label}`);
+      return true;
     } catch (err) {
       setErrorMsg(err?.message || "Error al registrar tag.");
       setStatusMsg("");
+      return false;
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -544,6 +757,8 @@ const BleIntacsepPage = () => {
       setErrorMsg("No tienes permiso para eliminar tags BLE.");
       return;
     }
+    const tag = registryById[bleId];
+    if (!window.confirm(`¿Eliminar «${tag?.label || bleId}» del inventario?`)) return;
     try {
       await deleteBleTag(bleId);
       setRegistry((prev) => prev.filter((t) => t.bleId !== bleId));
@@ -553,21 +768,13 @@ const BleIntacsepPage = () => {
     }
   };
 
-  const handleClearSightings = async () => {
-    setErrorMsg("");
-    if (!canDelete) {
-      setErrorMsg("No tienes permiso para limpiar el historial BLE.");
-      return;
-    }
-    try {
-      await clearBleSightings({ all: true });
-      setSightings([]);
-      lastPostRef.current = {};
-      setStatusMsg("Historial de detecciones borrado en DB.");
-    } catch (err) {
-      setErrorMsg(err?.message || "Error al limpiar historial.");
-    }
-  };
+  const attentionChip = !support.hasApi
+    ? {label: "Sin Web Bluetooth", variant: "red"}
+    : loadingDb
+      ? {label: "Cargando inventario…", variant: "yellow"}
+      : scanMode === "le"
+        ? {label: "Escaneando BLE", variant: "blue"}
+        : null;
 
   return (
     <section id="bleIntacsepPage" className="settings-page">
@@ -577,401 +784,141 @@ const BleIntacsepPage = () => {
         </div>
         <div className={`content-wrapper ${isSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
           <PageHeader
-            title="BLE Intacsep"
+            title="Tags BLE"
+            count={filteredRegistry.length}
             onToggleSidebar={() => setIsMobileSidebarOpen(true)}
-          />
-
-          <div className="content-area">
-            <div className="ble-test">
-              <div className="ble-test__banner">
-                <strong>¿Cómo obtengo el ID del tag?</strong> Acerca el H8 y usa{" "}
-                <em>Elegir dispositivo</em> o <em>Escanear LE</em>. El ID aparece en la lista;
-                al registrar se guarda en MongoDB. Las detecciones de tags registrados también
-                se persisten (máx. 1 write / tag / 5 s).{" "}
-                <span className="text-muted">
-                  Escaneo real: Chrome Android + HTTPS, con esta pestaña abierta y el teléfono
-                  desbloqueado. El tag solo emite BLE; la ubicación reportada es el GPS del
-                  teléfono. Al bloquear o cerrar el sitio el escaneo puede parar.
-                </span>
-              </div>
-
-              <div className="ble-test__capabilities">
-                <CellBadge
-                  label={support.hasApi ? "Web Bluetooth OK" : "Sin Web Bluetooth"}
-                  variant={support.hasApi ? "green" : "red"}
-                />
-                <CellBadge
-                  label={support.canLeScan ? "LE Scan OK" : "LE Scan N/A"}
-                  variant={support.canLeScan ? "green" : "yellow"}
-                />
-                <CellBadge
-                  label={loadingDb ? "Cargando DB…" : "DB conectada"}
-                  variant={loadingDb ? "yellow" : "green"}
-                />
-                <CellBadge
-                  label={scanMode === "idle" ? "Escaneo off" : "Escaneando"}
-                  variant={scanMode === "idle" ? "gray" : "blue"}
-                />
-              </div>
-
-              {(statusMsg || errorMsg || gpsError) && (
-                <div className={`ble-test__status ${errorMsg || gpsError ? "is-error" : ""}`}>
-                  {errorMsg || gpsError || statusMsg}
-                </div>
-              )}
-
-              <section className="ble-test__card">
-                <div className="ble-test__card-head">
-                  <h2>
-                    <i className="fa fa-bluetooth-b" /> Escáner
-                  </h2>
-                  <div className="ble-test__actions">
-                    <button
-                      type="button"
-                      className="ble-btn ble-btn--primary"
-                      onClick={handlePickDevice}
-                      disabled={!support.canRequestDevice}
-                    >
-                      Elegir dispositivo
-                    </button>
-                    <button
-                      type="button"
-                      className="ble-btn"
-                      onClick={handleStartLeScan}
-                      disabled={!support.canLeScan || scanMode === "le"}
-                    >
-                      Escanear LE
-                    </button>
-                    <button
-                      type="button"
-                      className="ble-btn"
-                      onClick={handleStopScan}
-                      disabled={scanMode === "idle"}
-                    >
-                      Detener
-                    </button>
-                    <button type="button" className="ble-btn" onClick={handleRefreshGps}>
-                      Obtener GPS
-                    </button>
-                    <button type="button" className="ble-btn" onClick={loadFromDb}>
-                      Recargar DB
-                    </button>
+            hasActiveFilters={hasActiveFilters}
+            onClearFilters={clearFilters}
+            filters={
+              <FilterBar>
+                <div>
+                  <span className="pselect__label">Buscar</span>
+                  <div className="pdt-field">
+                    <i className="fa fa-search pdt-field__icon"></i>
+                    <input
+                      type="text"
+                      className="pdt-field__input"
+                      placeholder="Etiqueta, MAC, folio..."
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                    />
                   </div>
                 </div>
-
-                <p className="ble-test__meta">
-                  GPS teléfono:{" "}
-                  {gps ? formatCoords(gps.lat, gps.lng, gps.accuracy) : "aún no obtenido"}
-                </p>
-
-                <div className="ble-test__table-wrap">
-                  <table className="ble-test__table">
-                    <thead>
-                      <tr>
-                        <th>Nombre</th>
-                        <th>ID (registrar este valor)</th>
-                        <th>RSSI</th>
-                        <th>Estado</th>
-                        <th>Visto</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {nearbyList.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="ble-test__empty">
-                            Sin dispositivos aún. Acerca un tag y escanea.
-                          </td>
-                        </tr>
-                      ) : (
-                        nearbyList.map((d) => {
-                          const registered = !!registryById[d.bleId];
-                          const near = d.rssi != null && d.rssi >= NEAR_RSSI;
-                          const selected = selectedBleId === d.bleId;
-                          return (
-                            <tr
-                              key={d.bleId}
-                              className={selected ? "is-selected" : ""}
-                              onClick={() => handleSelectNearby(d)}
-                            >
-                              <td>{d.name || "—"}</td>
-                              <td>
-                                <code className="ble-test__id">{d.bleId}</code>
-                              </td>
-                              <td>{d.rssi != null ? `${d.rssi} dBm` : "—"}</td>
-                              <td>
-                                {registered && (
-                                  <CellBadge label="Registrado" variant="green" />
-                                )}{" "}
-                                {near && <CellBadge label="Cerca" variant="blue" />}
-                              </td>
-                              <td>{formatTime(d.seenAt)}</td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
+                <div>
+                  <Select
+                    label="Cliente"
+                    placeholder="Todos los clientes"
+                    value={clienteFilter || null}
+                    onChange={(v) => setClienteFilter(v || "")}
+                    options={inventoryClientOptions}
+                    searchable
+                  />
                 </div>
-              </section>
-
-              <section className="ble-test__card">
-                <div className="ble-test__card-head">
-                  <h2>
-                    <i className="fa fa-warehouse" /> Inventario BLE
-                  </h2>
+                <div>
+                  <Select
+                    label="Asignación"
+                    placeholder="Todos"
+                    value={assignment || null}
+                    onChange={(v) => setAssignment(v || "")}
+                    options={[
+                      {value: "free", label: "Libres"},
+                      {value: "linked", label: "En bitácora"},
+                    ]}
+                    searchable={false}
+                  />
                 </div>
-                <p className="ble-test__meta">
-                  Registro de tags por cliente. Un tag solo puede usarse en bitácoras de su cliente asignado.
-                  El <strong>intervalo de transmisión</strong> es del hardware (cada cuánto emite el tag);
-                  el reporte en Intacsep se configura por cliente.
-                </p>
+              </FilterBar>
+            }
+          >
+            {attentionChip && (
+              <CellBadge label={attentionChip.label} variant={attentionChip.variant} />
+            )}
+            {canRegister && (
+              <button type="button" className="new-btn" onClick={openWizard}>
+                <i className="fa fa-plus"></i>Registrar tag
+              </button>
+            )}
+          </PageHeader>
 
-                {canRegister && (
-                  <>
-                    <div className="ble-test__form">
-                      <Select
-                        label="Cliente *"
-                        placeholder={
-                          clientOptions.length
-                            ? "Cliente que podrá usar el tag"
-                            : "Ningún cliente con BLE activado"
-                        }
-                        value={cliente}
-                        onChange={(v) => setCliente(v || "")}
-                        options={clientOptions}
-                      />
-                      {cliente && (
-                        <p className="ble-test__meta" style={{gridColumn: "1 / -1", margin: 0}}>
-                          Reporte en app: {selectedClientBle.posicionIntervaloSeg} s
-                          {" · "}
-                          Eventos BLE:{" "}
-                          {selectedClientBle.eventosEnabled ? "sí" : "no"}
-                        </p>
-                      )}
-                      <TextInput
-                        label="ID del tag"
-                        placeholder="Se llena al elegir/escanear, o pégalo aquí"
-                        value={manualBleId || selectedBleId}
-                        onChange={(e) => {
-                          setManualBleId(e.target.value);
-                          setSelectedBleId("");
-                        }}
-                      />
-                      <TextInput
-                        label="Etiqueta *"
-                        placeholder="Tarima 12 / Remolque XYZ"
-                        value={label}
-                        onChange={(e) => setLabel(e.target.value)}
-                      />
-                      <TextInput
-                        label="Folio BLE"
-                        placeholder="Folio del tag"
-                        value={folioBle}
-                        onChange={(e) => setFolioBle(e.target.value)}
-                      />
-                      <TextInput
-                        label="Intervalo de transmisión (s)"
-                        type="number"
-                        placeholder="1–60"
-                        value={txIntervalSeg}
-                        onChange={(e) => setTxIntervalSeg(e.target.value)}
-                      />
-                    </div>
-                    <p className="ble-test__meta">
-                      Tras guardar, puedes intentar programar el H8 por GATT (Chrome Android) o
-                      configurarlo en HC Connect y marcarlo aquí.
-                    </p>
+          <div className="ble-inv-page">
+            <div className="ble-inv-stats">
+              <div>
+                <strong>{inventoryStats.total}</strong>
+                <span>Registrados</span>
+              </div>
+              <div>
+                <strong>{inventoryStats.free}</strong>
+                <span>Libres</span>
+              </div>
+              <div>
+                <strong>{inventoryStats.linked}</strong>
+                <span>En bitácora</span>
+              </div>
+            </div>
 
-                    <div className="ble-test__actions">
-                      <button type="button" className="ble-btn ble-btn--primary" onClick={handleRegister}>
-                        Registrar tag
-                      </button>
-                    </div>
-                  </>
-                )}
+            {(statusMsg || errorMsg || gpsError) && !wizardOpen && (
+              <div className={`ble-inv-toast ${errorMsg || gpsError ? "is-error" : ""}`}>
+                {errorMsg || gpsError || statusMsg}
+              </div>
+            )}
 
-                <div className="ble-test__table-wrap" style={{marginTop: 16}}>
-                  <table className="ble-test__table">
-                    <thead>
-                      <tr>
-                        <th>Etiqueta</th>
-                        <th>ID</th>
-                        <th>Folio BLE</th>
-                        <th>Cliente</th>
-                        <th>Transmisión</th>
-                        <th>Registrado</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {registry.length === 0 ? (
-                        <tr>
-                          <td colSpan={7} className="ble-test__empty">
-                            {loadingDb ? "Cargando…" : "Ningún tag en inventario todavía."}
-                          </td>
-                        </tr>
-                      ) : (
-                        registry.map((t) => (
-                          <tr key={t.bleId}>
-                            <td>{t.label}</td>
-                            <td>
-                              <code className="ble-test__id">{t.bleId}</code>
-                            </td>
-                            <td>{t.placa || "—"}</td>
-                            <td>{t.cliente || "—"}</td>
-                            <td>
-                              {t.txIntervalSeg != null ? `${t.txIntervalSeg} s` : "—"}
-                              <div className="small text-muted">
-                                {TX_STATUS_LABEL[t.txIntervalStatus] || TX_STATUS_LABEL.unknown}
-                              </div>
-                              {t.txIntervalLastError && (
-                                <div className="small text-danger" title={t.txIntervalLastError}>
-                                  Error GATT
-                                </div>
-                              )}
-                            </td>
-                            <td>{formatTime(t.registeredAt)}</td>
-                            <td>
-                              <div className="ble-test__actions" style={{flexWrap: "wrap"}}>
-                                {canRegister && t.txIntervalSeg != null && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="ble-btn ble-btn--sm"
-                                      disabled={programmingBleId === t.bleId}
-                                      onClick={() => handleProgramOnDevice(t)}
-                                      title="Intentar programar intervalo por Web Bluetooth GATT"
-                                    >
-                                      {programmingBleId === t.bleId ? "Programando…" : "Programar"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="ble-btn ble-btn--sm"
-                                      onClick={() => handleMarkProgrammedManual(t)}
-                                      title="Ya lo configuraste en HC Connect"
-                                    >
-                                      HC Connect
-                                    </button>
-                                  </>
-                                )}
-                                {canDelete && (
-                                  <button
-                                    type="button"
-                                    className="ble-btn ble-btn--danger ble-btn--sm"
-                                    onClick={() => handleUnregister(t.bleId)}
-                                  >
-                                    Desvincular
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-
-              <section className="ble-test__card">
-                <div className="ble-test__card-head">
-                  <h2>
-                    <i className="fa fa-map-marker" /> Presencia / reportes (DB)
-                  </h2>
-                  {canDelete && (
-                    <div className="ble-test__actions">
-                      <button type="button" className="ble-btn ble-btn--sm" onClick={handleClearSightings}>
-                        Limpiar historial DB
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <p className="ble-test__meta">
-                  Colección <code>blesightings</code>. Presencia = vistos en los últimos 2 min.
-                  RSSI ≥ {NEAR_RSSI} dBm = cerca.
-                </p>
-
-                <h3 className="ble-test__subhead">Presencia actual</h3>
-                <div className="ble-test__table-wrap">
-                  <table className="ble-test__table">
-                    <thead>
-                      <tr>
-                        <th>Etiqueta</th>
-                        <th>RSSI</th>
-                        <th>GPS</th>
-                        <th>Última vez</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {presenceRows.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} className="ble-test__empty">
-                            Registra un tag y vuelve a escanearlo cerca del teléfono.
-                          </td>
-                        </tr>
-                      ) : (
-                        presenceRows.map((s) => {
-                          const tag = registryById[s.bleId];
-                          const near = s.rssi != null && s.rssi >= NEAR_RSSI;
-                          return (
-                            <tr key={s.bleId}>
-                              <td>
-                                {tag?.label || s.label || s.bleId}{" "}
-                                {near && <CellBadge label="Cerca" variant="blue" />}
-                              </td>
-                              <td>{s.rssi != null ? `${s.rssi} dBm` : "—"}</td>
-                              <td>{formatCoords(s.lat, s.lng, s.accuracy)}</td>
-                              <td>{formatTime(s.seenAt)}</td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                <h3 className="ble-test__subhead">Historial (últimos {sightings.length})</h3>
-                <div className="ble-test__table-wrap ble-test__table-wrap--tall">
-                  <table className="ble-test__table">
-                    <thead>
-                      <tr>
-                        <th>Cuándo</th>
-                        <th>Etiqueta</th>
-                        <th>ID</th>
-                        <th>RSSI</th>
-                        <th>GPS</th>
-                        <th>Fuente</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sightings.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="ble-test__empty">
-                            Sin detecciones en DB.
-                          </td>
-                        </tr>
-                      ) : (
-                        sightings.slice(0, 50).map((s, idx) => (
-                          <tr key={s._id || `${s.bleId}-${s.seenAt}-${idx}`}>
-                            <td>{formatTime(s.seenAt)}</td>
-                            <td>{registryById[s.bleId]?.label || s.label || "—"}</td>
-                            <td>
-                              <code className="ble-test__id">{s.bleId}</code>
-                            </td>
-                            <td>{s.rssi != null ? `${s.rssi} dBm` : "—"}</td>
-                            <td>{formatCoords(s.lat, s.lng, s.accuracy)}</td>
-                            <td>{s.source || "—"}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+            <div className="bits-table-shell ble-inv-table-shell">
+              <BleTagInventoryList
+                tags={filteredRegistry}
+                loading={loadingDb}
+                canRegister={canRegister}
+                canDelete={canDelete}
+                programmingBleId={programmingBleId}
+                onDelete={handleUnregister}
+                onProgram={handleProgramOnDevice}
+                onMarkHc={handleMarkProgrammedManual}
+                emptyMessage={
+                  registry.length === 0
+                    ? "Aún no hay tags registrados. Usa Registrar tag con BLE, QR o la MAC impresa."
+                    : "No se encontraron tags que coincidan con los filtros."
+                }
+              />
             </div>
           </div>
         </div>
       </div>
+
+      <BleTagRegisterWizard
+        open={wizardOpen}
+        step={wizardStep}
+        macInput={macInput}
+        macSearchActive={macSearchActive}
+        selectedBleId={effectiveBleId}
+        existingTag={existingTag}
+        bindSuggested={bindSuggested}
+        boundDevice={nearby[effectiveBleId] || null}
+        label={label}
+        folioBle={folioBle}
+        cliente={cliente}
+        txIntervalSeg={txIntervalSeg}
+        clientOptions={clientOptions}
+        clientsLoading={clientsLoading}
+        clientsError={clientsError}
+        onReloadClients={() => void loadClients()}
+        selectedClientBle={selectedClientBle}
+        statusMsg={statusMsg}
+        errorMsg={errorMsg}
+        saving={saving}
+        qrOpen={qrOpen}
+        onClose={closeWizard}
+        onBack={handleWizardBack}
+        onMacInput={handleMacInput}
+        onFindByMac={handleFindByMac}
+        onOpenQr={() => setQrOpen(true)}
+        onConfirmBind={handleConfirmBind}
+        onRejectBind={handleRejectBind}
+        onLabel={setLabel}
+        onFolio={setFolioBle}
+        onCliente={setCliente}
+        onTxInterval={setTxIntervalSeg}
+        onSubmit={() => void handleRegister()}
+      />
+      <BleQrScanner open={qrOpen} onClose={() => setQrOpen(false)} onMac={handleQrMac} />
     </section>
   );
 };

@@ -17,7 +17,7 @@ const BREADCRUMB_MAP = {
   "/placa-test":                ["Monitoreo", "Control de Patios"],
   "/eventos-wialon":            ["Monitoreo", "Alertas Intacsep"],
   "/map-wialon":                ["Monitoreo", "Mapa Intacsep"],
-  "/ble-intacsep":              ["Monitoreo", "BLE Intacsep"],
+  "/ble-intacsep":              ["Monitoreo", "Tags BLE"],
 
   // Configuración — Catálogos
   "/tipos_monitoreo":           ["Configuración", "Catálogos", "Tipos de Monitoreo"],

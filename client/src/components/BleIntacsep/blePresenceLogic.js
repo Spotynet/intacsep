@@ -4,6 +4,7 @@
  */
 
 import {resolveLinkedBleId} from "./bleScan.js";
+import {advertisementMatchesMac, macId, macSuffixId} from "./bleMac.js";
 
 export const SESSION_OPT_OUT_KEY = "intacsep:bleSessionPresenceOptOut";
 export const DEFAULT_POSICION_INTERVALO_SEG = 30;
@@ -34,8 +35,35 @@ export const selectTrackableTags = (tags = []) =>
     (t) => t && t.active !== false && t.bleId && (t.bitacora || t.bitacoraId),
   );
 
+export const registeredTagIds = (tag) => {
+  const ids = [];
+  if (tag?.bleId) ids.push(String(tag.bleId));
+  const fullMac = macId(tag?.mac);
+  const suffix = macSuffixId(tag?.mac);
+  if (fullMac) ids.push(fullMac);
+  if (suffix) ids.push(suffix);
+  return ids;
+};
+
 export const buildLinkedIdSet = (tags = []) =>
-  new Set(selectTrackableTags(tags).map((t) => String(t.bleId)));
+  new Set(selectTrackableTags(tags).flatMap((t) => registeredTagIds(t)));
+
+export const matchDeviceToRegisteredTag = (device, tags = []) => {
+  const active = (Array.isArray(tags) ? tags : []).filter(
+    (t) => t && t.active !== false && t.bleId,
+  );
+  const linked = new Set(active.flatMap((t) => registeredTagIds(t)));
+  const matchedId = resolveLinkedBleId(device, linked);
+  if (matchedId) {
+    const byRadio = active.find((t) => String(t.bleId) === String(matchedId));
+    if (byRadio) return byRadio;
+    const byMac = active.find(
+      (t) => registeredTagIds(t).includes(matchedId) || advertisementMatchesMac(device, t.mac),
+    );
+    if (byMac) return byMac;
+  }
+  return active.find((t) => t.mac && advertisementMatchesMac(device, t.mac)) || null;
+};
 
 export const throttleMsForTag = (tag, appIntervalSeg = DEFAULT_POSICION_INTERVALO_SEG) => {
   const appSeg = Number(appIntervalSeg);
@@ -54,13 +82,8 @@ export const shouldPostSighting = ({bleId, now, lastPostById, throttleMs}) => {
   return now - last >= wait;
 };
 
-export const matchDeviceToTrackableTag = (device, tags = []) => {
-  const trackable = selectTrackableTags(tags);
-  const linked = new Set(trackable.map((t) => String(t.bleId)));
-  const bleId = resolveLinkedBleId(device, linked);
-  if (!bleId) return null;
-  return trackable.find((t) => String(t.bleId) === String(bleId)) || null;
-};
+export const matchDeviceToTrackableTag = (device, tags = []) =>
+  matchDeviceToRegisteredTag(device, selectTrackableTags(tags));
 
 export const buildSightingPayload = ({device, tag, gps, createEvent = false}) => {
   if (!tag?.bleId) return null;

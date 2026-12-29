@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 
 /**
- * Registry of BLE beacons (e.g. HoneyComm H8).
+ * Registry of BLE beacons (HoneyComm H8 / H1).
  * Linking to a Bitacora inherits cliente / transportes / GPS context from that bitácora.
  */
 const BleTagSchema = new mongoose.Schema(
@@ -29,6 +29,12 @@ const BleTagSchema = new mongoose.Schema(
       trim: true,
       uppercase: true,
       default: null,
+    },
+    /** Printed / QR MAC of HoneyComm tags. Chrome does not expose this over Web Bluetooth. */
+    mac: {
+      type: String,
+      trim: true,
+      uppercase: true,
     },
     /** Client that owns / may use this tag (matches Bitacora.cliente = razon_social). */
     cliente: {
@@ -125,6 +131,7 @@ const BleTagSchema = new mongoose.Schema(
 );
 
 BleTagSchema.index({placa: 1});
+BleTagSchema.index({mac: 1}, {unique: true, sparse: true});
 BleTagSchema.index({cliente: 1, active: 1});
 BleTagSchema.index({active: 1, updatedAt: -1});
 BleTagSchema.index({bitacora: 1, active: 1});

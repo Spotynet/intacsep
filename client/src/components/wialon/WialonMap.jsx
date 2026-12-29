@@ -88,6 +88,10 @@ const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
   const folio = tag.folioBle || tag.placa || "—";
   const label = tag.label || "—";
   const bleId = tag.bleId || "—";
+  const cliente = tag.cliente || "";
+  const bitacoraId = tag.bitacoraId || "";
+  const mac = tag.mac || "";
+  const linkLabel = bitacoraId ? "Tag vinculado" : "Tag BLE";
   const coords =
     tag.lat != null && tag.lng != null
       ? `${Number(tag.lat).toFixed(6)}, ${Number(tag.lng).toFixed(6)}`
@@ -110,7 +114,7 @@ const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
         </div>
         <div class="wialon-popup__title">
           <div class="wialon-popup__name">${label}</div>
-          <div class="wialon-popup__sub"><span class="ble-chip">BLE</span> Tag vinculado</div>
+          <div class="wialon-popup__sub"><span class="ble-chip">BLE</span> ${linkLabel}</div>
         </div>
       </div>
       <div class="wialon-popup__grid">
@@ -120,6 +124,9 @@ const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
         <div class="wialon-popup__value">${label}</div>
         <div class="wialon-popup__label">ID tag</div>
         <div class="wialon-popup__value"><code>${bleId}</code></div>
+        ${mac ? `<div class="wialon-popup__label">MAC</div><div class="wialon-popup__value">${mac}</div>` : ""}
+        ${cliente ? `<div class="wialon-popup__label">Cliente</div><div class="wialon-popup__value">${cliente}</div>` : ""}
+        ${bitacoraId ? `<div class="wialon-popup__label">Bitácora</div><div class="wialon-popup__value">${bitacoraId}</div>` : ""}
         <div class="wialon-popup__label">Transmisión</div>
         <div class="wialon-popup__value">${tx}</div>
         <div class="wialon-popup__label">Coordenadas</div>
@@ -149,6 +156,10 @@ const WialonMap = ({
   onComplianceChange,
   bleMarkers = null,
   onBleRegisterEvent = null,
+  clientFilter = "",
+  clientOptions = null,
+  onClientFilterChange = null,
+  unitClientes = null,
 }) => {
   const {session: wialonSession, loading: unitsLoading, error: wialonError} = useWialon();
   const mapRef = useRef(null);
@@ -185,8 +196,24 @@ const WialonMap = ({
   const [trackUnit, setTrackUnit] = useState(null);
   const [geofenceCount, setGeofenceCount] = useState(0);
   const [complianceByUnit, setComplianceByUnit] = useState({});
+  const [layerFilter, setLayerFilter] = useState("all");
+  const [clientMenuOpen, setClientMenuOpen] = useState(false);
+  const embeddedMap = String(className || "").includes("wialon-map-wrapper--embedded");
+  const [listOpen, setListOpen] = useState(() => {
+    if (typeof window === "undefined") return true;
+    if (!String(className || "").includes("wialon-map-wrapper--embedded")) return true;
+    return !window.matchMedia("(max-width: 768px)").matches;
+  });
+  const clientMenuRef = useRef(null);
   const searchRef = useRef(searchTerm);
   searchRef.current = searchTerm;
+  const layerFilterRef = useRef(layerFilter);
+  layerFilterRef.current = layerFilter;
+  const clientFilterRef = useRef(clientFilter);
+  clientFilterRef.current = clientFilter;
+  const unitClientesRef = useRef(unitClientes);
+  unitClientesRef.current = unitClientes;
+  const clientFilterEnabled = Array.isArray(clientOptions) && typeof onClientFilterChange === "function";
   complianceByUnitRef.current = complianceByUnit;
 
   // null/undefined → all units; array (even empty) → scoped (BLE-only bitácoras use []).
@@ -226,18 +253,47 @@ const WialonMap = ({
       .join("|");
   }, [bleMarkers]);
 
+  const normCliente = (value) => String(value || "").trim().toUpperCase();
+  const unitMatchesClient = (unitId) => {
+    const selected = normCliente(clientFilterRef.current);
+    if (!selected) return true;
+    const map = unitClientesRef.current;
+    if (!map) return false;
+    const cliente = map[String(unitId)] || map[String(Number(unitId))] || "";
+    return normCliente(cliente) === selected;
+  };
+
   const bleList = useMemo(() => {
     if (!Array.isArray(bleMarkers)) return [];
-    return bleMarkers.filter(
-      (t) =>
-        t &&
-        t.bleId &&
-        t.lat != null &&
-        t.lng != null &&
-        Number.isFinite(Number(t.lat)) &&
-        Number.isFinite(Number(t.lng)),
-    );
-  }, [bleMarkers]);
+    const cur = String(searchTerm || "").trim().toLowerCase();
+    const selected = normCliente(clientFilter);
+    return bleMarkers.filter((t) => {
+      if (
+        !t ||
+        !t.bleId ||
+        t.lat == null ||
+        t.lng == null ||
+        !Number.isFinite(Number(t.lat)) ||
+        !Number.isFinite(Number(t.lng))
+      ) {
+        return false;
+      }
+      if (selected && normCliente(t.cliente) !== selected) return false;
+      if (!cur) return true;
+      const haystack = [t.label, t.bleId, t.folioBle, t.placa, t.mac, t.cliente, t.bitacoraId]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(cur);
+    });
+  }, [bleMarkers, searchTerm, clientFilter]);
+
+  const tagsEnabled = Array.isArray(bleMarkers);
+  const showUnits = !tagsEnabled || layerFilter !== "tags";
+  const showTags = tagsEnabled && layerFilter !== "units";
+  const visibleBleList = showTags ? bleList : [];
+  const visibleUnitCount = showUnits ? units.length : 0;
+  const visibleBleCount = showTags ? bleList.length : 0;
 
   // Keep latest tag payloads for delegated register clicks.
   const bleTagsByIdRef = useRef({});
@@ -248,6 +304,10 @@ const WialonMap = ({
     }
     bleTagsByIdRef.current = next;
   }, [bleList]);
+
+  const bleMarkersRef = useRef(bleMarkers);
+  bleMarkersRef.current = bleMarkers;
+  const unitsLayerOn = () => !Array.isArray(bleMarkersRef.current) || layerFilterRef.current !== "tags";
 
   // Helper: apply the optional wialonId scope on a raw items[] from the session.
   const scopeItems = useCallback((items) => {
@@ -434,9 +494,11 @@ const WialonMap = ({
       const rawItems = sess.getItems("avl_unit") || [];
       const items = scopeItems(rawItems);
       const cur = searchRef.current.toLowerCase();
-      const filtered = cur
-        ? items.filter((u) => (u.getName?.() ?? "").toLowerCase().includes(cur))
-        : items;
+      const filtered = items.filter((u) => {
+        if (!unitMatchesClient(u.getId?.())) return false;
+        if (!cur) return true;
+        return (u.getName?.() ?? "").toLowerCase().includes(cur);
+      });
 
       const newList = filtered.map((u) => {
         const pos = u.getPosition?.();
@@ -505,7 +567,10 @@ const WialonMap = ({
 
       if (markersRef.current[id]) {
         markersRef.current[id].setLatLng(latlng).setIcon(icon);
-      } else {
+        if (!unitsLayerOn() && map.hasLayer(markersRef.current[id])) {
+          map.removeLayer(markersRef.current[id]);
+        }
+      } else if (unitsLayerOn()) {
         const marker = createMarker(unit);
         if (marker) {
           marker.addTo(map);
@@ -545,7 +610,10 @@ const WialonMap = ({
 
         if (markersRef.current[id]) {
           markersRef.current[id].setLatLng(latlng).setIcon(icon);
-        } else if (expanded.contains(latlng)) {
+          if (!unitsLayerOn() && map.hasLayer(markersRef.current[id])) {
+            map.removeLayer(markersRef.current[id]);
+          }
+        } else if (unitsLayerOn() && expanded.contains(latlng)) {
           const marker = createMarker(unit);
           if (marker) {
             marker.addTo(map);
@@ -580,6 +648,16 @@ const WialonMap = ({
     const map = mapInstance.current;
     const sess = sessionRef.current;
     if (!map || !sess || !map._wialonFitted) return;
+
+    if (!unitsLayerOn()) {
+      Object.keys(markersRef.current).forEach((id) => {
+        if (map.hasLayer(markersRef.current[id])) map.removeLayer(markersRef.current[id]);
+      });
+      Object.keys(tracesRef.current).forEach((id) => {
+        if (map.hasLayer(tracesRef.current[id])) map.removeLayer(tracesRef.current[id]);
+      });
+      return;
+    }
 
     const bounds = map.getBounds().pad(0.2);
     const items = scopeItems(sess.getItems("avl_unit") || []);
@@ -629,7 +707,7 @@ const WialonMap = ({
 
         const name = (unit.getName?.() ?? "").toLowerCase();
         const inScope = scopedIds.has(id);
-        const matches = inScope && (!cur || name.includes(cur));
+        const matches = unitsLayerOn() && inScope && unitMatchesClient(id) && (!cur || name.includes(cur));
 
         if (matches && !mapInstance.current?.hasLayer(marker)) {
           marker.addTo(mapInstance.current);
@@ -1055,6 +1133,33 @@ const WialonMap = ({
     }
   }, [searchTerm, applySearchFilter]);
 
+  useEffect(() => {
+    if (!clientMenuOpen) return undefined;
+    const onDown = (event) => {
+      if (!clientMenuRef.current?.contains(event.target)) setClientMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [clientMenuOpen]);
+
+  useEffect(() => {
+    const sess = sessionRef.current;
+    const map = mapInstance.current;
+    if (!sess || !map) return undefined;
+    map._wialonFitted = false;
+    refreshAllMarkers(sess);
+    applySearchFilter(sess);
+    const timer = window.setTimeout(() => {
+      if (map._wialonFitted) return;
+      const points = Object.values(bleMarkersByIdRef.current)
+        .map((marker) => marker.getLatLng?.())
+        .filter(Boolean);
+      if (points.length === 1) map.setView(points[0], Math.max(map.getZoom(), 13));
+      else if (points.length > 1) map.fitBounds(L.latLngBounds(points).pad(0.18));
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [clientFilter, unitClientes, refreshAllMarkers, applySearchFilter]);
+
   // Re-scope on unitIds change: reset the "fitted" flag so the map re-fits
   // to the new scope, then rebuild markers (adds new, removes out-of-scope).
   // Compliance fetch is owned by the poll effect below (avoids double-hit on mount).
@@ -1092,6 +1197,18 @@ const WialonMap = ({
     };
   }, [isActive]);
 
+  useEffect(() => {
+    if (!embeddedMap || !isActive) return undefined;
+    const map = mapInstance.current;
+    if (!map) return undefined;
+    const t1 = setTimeout(() => map.invalidateSize(), 50);
+    const t2 = setTimeout(() => map.invalidateSize(), 280);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [embeddedMap, isActive, listOpen]);
+
   // ── BLE register click delegation (survives popup HTML refreshes) ──
   useEffect(() => {
     const map = mapInstance.current;
@@ -1119,7 +1236,7 @@ const WialonMap = ({
     const map = mapInstance.current;
     if (!map) return undefined;
 
-    const tags = bleList;
+    const tags = visibleBleList;
     const canRegister = typeof onBleRegisterEventRef.current === "function";
     const icon = createBleIcon();
     const popupOpts = {
@@ -1152,7 +1269,11 @@ const WialonMap = ({
       const html = buildBlePopupHtml(tag, {canRegister});
 
       if (!marker) {
-        marker = L.marker([lat, lng], {icon, title: tag.label || tag.bleId || "BLE"});
+        marker = L.marker([lat, lng], {
+          icon,
+          title: tag.label || tag.bleId || "BLE",
+          zIndexOffset: 800,
+        });
         marker.bindPopup(html, popupOpts);
         marker._blePopupHtml = html;
         marker.on("click", () => {
@@ -1162,9 +1283,12 @@ const WialonMap = ({
           selectedUnitId.current = null;
           setShowDetail(false);
           setDetailUnit(null);
+          // Touch fires mouseover and click together; reopen so the tap keeps the popup.
+          window.setTimeout(() => marker.openPopup(), 0);
         });
-        // Hover opens the info popup (also works on click/touch).
-        marker.on("mouseover", () => marker.openPopup());
+        marker.on("mouseover", () => {
+          if (!marker.isPopupOpen?.()) marker.openPopup();
+        });
         // Apply any pending HTML after close so open popups aren't rewritten mid-tap.
         marker.on("popupclose", () => {
           const pending = marker._blePopupHtml;
@@ -1203,7 +1327,7 @@ const WialonMap = ({
     }
 
     return undefined;
-  }, [bleList, bleMarkersKey, isActive, scopedMode, unitIdSet, mapEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visibleBleList, bleMarkersKey, isActive, scopedMode, unitIdSet, mapEpoch, layerFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Tear down BLE layer only when map remounts / component unmounts.
   useEffect(() => {
@@ -1277,6 +1401,59 @@ const WialonMap = ({
     []
   );
 
+  const chooseLayer = useCallback((next) => {
+    setLayerFilter(next);
+    if (next === "tags") {
+      const prevId = selectedUnitId.current;
+      if (prevId && tracesRef.current[prevId]) {
+        mapInstance.current?.removeLayer(tracesRef.current[prevId]);
+        delete tracesRef.current[prevId];
+      }
+      selectedUnitId.current = null;
+      setSelectedUnit(null);
+      setShowDetail(false);
+      setDetailUnit(null);
+      setShowTrack(false);
+      setTrackUnit(null);
+    }
+    if (next === "units") {
+      setSelectedBleId(null);
+      mapInstance.current?.closePopup();
+    }
+  }, []);
+
+  const prevLayerFilterRef = useRef(layerFilter);
+  useEffect(() => {
+    if (!tagsEnabled) return undefined;
+    if (prevLayerFilterRef.current === layerFilter) return undefined;
+    prevLayerFilterRef.current = layerFilter;
+    const sess = sessionRef.current;
+    if (sess && mapInstance.current) applySearchFilter(sess);
+
+    const timer = window.setTimeout(() => {
+      const map = mapInstance.current;
+      if (!map) return;
+      const points = [];
+      if (layerFilter !== "tags") {
+        Object.values(markersRef.current).forEach((marker) => {
+          if (map.hasLayer(marker)) points.push(marker.getLatLng());
+        });
+      }
+      if (layerFilter !== "units") {
+        Object.values(bleMarkersByIdRef.current).forEach((marker) => {
+          const latlng = marker.getLatLng?.();
+          if (latlng) points.push(latlng);
+        });
+      }
+      if (points.length === 1) {
+        map.setView(points[0], Math.max(map.getZoom(), 13));
+      } else if (points.length > 1) {
+        map.fitBounds(L.latLngBounds(points).pad(0.18));
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [layerFilter, tagsEnabled, applySearchFilter]);
+
   const handleCloseTrack = useCallback(() => {
     selectedUnitId.current = null;
     setShowTrack(false);
@@ -1292,18 +1469,116 @@ const WialonMap = ({
       )}
       <div ref={mapRef} className="wialon-map-container" />
 
+      {(tagsEnabled || clientFilterEnabled) && (
+        <div className={`wialon-map-float-filters${clientFilterEnabled ? " wialon-map-float-filters--with-client" : ""}`}>
+          {tagsEnabled && (
+            <div className="wialon-map-layers" role="tablist" aria-label="Filtrar mapa">
+              {[
+                {id: "all", label: "Todos", count: units.length + bleList.length},
+                {id: "units", label: "Unidades", count: units.length},
+                {id: "tags", label: "Tags", count: bleList.length},
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={layerFilter === item.id}
+                  className={`wialon-map-layers__btn${layerFilter === item.id ? " is-active" : ""}${
+                    item.id === "tags" ? " is-tags" : ""
+                  }`}
+                  onClick={() => chooseLayer(item.id)}
+                >
+                  <span>{item.label}</span>
+                  <em>{item.count}</em>
+                </button>
+              ))}
+            </div>
+          )}
+          {clientFilterEnabled && (
+            <div className="wialon-map-client-float" ref={clientMenuRef}>
+              <button
+                type="button"
+                className={`wialon-map-client-float__btn${clientFilter ? " is-active" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={clientMenuOpen}
+                onClick={() => setClientMenuOpen((open) => !open)}
+              >
+                <i className="fa fa-building" aria-hidden="true"></i>
+                <span>{clientFilter || "Cliente"}</span>
+                <i className="fa fa-chevron-down" aria-hidden="true"></i>
+              </button>
+              {clientMenuOpen && (
+                <div className="wialon-map-client-float__menu" role="listbox" aria-label="Clientes">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!clientFilter}
+                    className={!clientFilter ? "is-active" : ""}
+                    onClick={() => {
+                      onClientFilterChange("");
+                      setClientMenuOpen(false);
+                    }}
+                  >
+                    Todos los clientes
+                  </button>
+                  {clientOptions.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      role="option"
+                      aria-selected={clientFilter === name}
+                      className={clientFilter === name ? "is-active" : ""}
+                      onClick={() => {
+                        onClientFilterChange(name);
+                        setClientMenuOpen(false);
+                      }}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Sidebar */}
-      <div className="wialon-map-sidebar">
+      <div className={`wialon-map-sidebar${embeddedMap ? " wialon-map-sidebar--collapsible" : ""}${embeddedMap && !listOpen ? " is-collapsed" : ""}`}>
         <div className="wialon-map-sidebar__header">
-          <span className="wialon-map-sidebar__title">
-            Unidades{" "}
-            <span className="wialon-map-sidebar__count">
-              {unitCount + bleList.length}
+          {embeddedMap ? (
+            <button
+              type="button"
+              className="wialon-map-sidebar__toggle"
+              aria-expanded={listOpen}
+              aria-label={listOpen ? "Ocultar lista de unidades y tags" : "Mostrar lista de unidades y tags"}
+              onClick={() => setListOpen((open) => !open)}
+            >
+              {listOpen ? (
+                <span className="wialon-map-sidebar__title">
+                  {Array.isArray(bleMarkers) ? "Unidades y tags" : "Unidades"}{" "}
+                  <span className="wialon-map-sidebar__count">
+                    {visibleUnitCount + visibleBleCount}
+                  </span>
+                </span>
+              ) : (
+                <span className="wialon-map-sidebar__count">
+                  {visibleUnitCount + visibleBleCount}
+                </span>
+              )}
+              <i className={`fa ${listOpen ? "fa-chevron-right" : "fa-chevron-left"}`} aria-hidden="true"></i>
+            </button>
+          ) : (
+            <span className="wialon-map-sidebar__title">
+              {Array.isArray(bleMarkers) ? "Unidades y tags" : "Unidades"}{" "}
+              <span className="wialon-map-sidebar__count">
+                {visibleUnitCount + visibleBleCount}
+              </span>
             </span>
-          </span>
-          {bleList.length > 0 && (
+          )}
+          {visibleBleCount > 0 && (
             <span className="wialon-map-sidebar__badge wialon-map-sidebar__badge--ble" title="Tags BLE">
-              <span className="ble-chip ble-chip--sm">BLE</span> {bleList.length}
+              <span className="ble-chip ble-chip--sm">BLE</span> {visibleBleCount}
             </span>
           )}
           {geofenceCount > 0 && (
@@ -1313,11 +1588,58 @@ const WialonMap = ({
           )}
         </div>
         <div className="wialon-map-sidebar__list">
-          {units.length === 0 && bleList.length === 0 ? (
-            <div className="wialon-map-sidebar__empty">Sin unidades</div>
+          {visibleUnitCount === 0 && visibleBleCount === 0 ? (
+            <div className="wialon-map-sidebar__empty">
+              {layerFilter === "tags"
+                ? "Sin tags con posición"
+                : layerFilter === "units"
+                  ? "Sin unidades"
+                  : "Sin unidades ni tags"}
+            </div>
           ) : (
             <>
-              {units.map((u) => {
+              {visibleBleList.map((tag) => (
+                <div
+                  key={`ble-${tag.bleId}`}
+                  className={`wialon-map-sidebar__item wialon-map-sidebar__item--ble${selectedBleId === tag.bleId ? " wialon-map-sidebar__item--active" : ""}`}
+                  onClick={() => handleSelectBle(tag)}
+                >
+                  <span
+                    className="wialon-map-sidebar__dot wialon-map-sidebar__dot--ble"
+                    dangerouslySetInnerHTML={{__html: BLE_MARK_SVG}}
+                  />
+                  <div className="wialon-map-sidebar__info">
+                    <span className="wialon-map-sidebar__name">
+                      {tag.label || tag.bleId}
+                    </span>
+                    <span className="wialon-map-sidebar__meta">
+                      {tag.bitacoraId
+                        ? `Bitácora ${tag.bitacoraId}`
+                        : tag.folioBle || tag.placa
+                          ? `Folio ${tag.folioBle || tag.placa}`
+                          : tag.cliente || "Tag BLE"}
+                      {tag.rssi != null ? ` · ${tag.rssi} dBm` : ""}
+                    </span>
+                  </div>
+                  {typeof onBleRegisterEvent === "function" ? (
+                    <button
+                      type="button"
+                      className="wialon-map-sidebar__ble-register"
+                      title="Registrar evento con esta posición"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onBleRegisterEvent(tag);
+                      }}
+                    >
+                      <i className="fa fa-plus" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <span className="ble-chip ble-chip--sm">BLE</span>
+                  )}
+                </div>
+              ))}
+              {(showUnits ? units : []).map((u) => {
                 const comp =
                   complianceByUnit[String(u.id)] ||
                   complianceByUnit[String(Number(u.id))];
@@ -1348,45 +1670,6 @@ const WialonMap = ({
                   </div>
                 );
               })}
-              {bleList.map((tag) => (
-                <div
-                  key={`ble-${tag.bleId}`}
-                  className={`wialon-map-sidebar__item wialon-map-sidebar__item--ble${selectedBleId === tag.bleId ? " wialon-map-sidebar__item--active" : ""}`}
-                  onClick={() => handleSelectBle(tag)}
-                >
-                  <span
-                    className="wialon-map-sidebar__dot wialon-map-sidebar__dot--ble"
-                    dangerouslySetInnerHTML={{__html: BLE_MARK_SVG}}
-                  />
-                  <div className="wialon-map-sidebar__info">
-                    <span className="wialon-map-sidebar__name">
-                      {tag.label || tag.bleId}
-                    </span>
-                    <span className="wialon-map-sidebar__meta">
-                      {tag.folioBle || tag.placa
-                        ? `Folio ${tag.folioBle || tag.placa}`
-                        : "Tag BLE"}
-                      {tag.rssi != null ? ` · ${tag.rssi} dBm` : ""}
-                    </span>
-                  </div>
-                  {typeof onBleRegisterEvent === "function" ? (
-                    <button
-                      type="button"
-                      className="wialon-map-sidebar__ble-register"
-                      title="Registrar evento con esta posición"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onBleRegisterEvent(tag);
-                      }}
-                    >
-                      <i className="fa fa-plus" aria-hidden="true" />
-                    </button>
-                  ) : (
-                    <span className="ble-chip ble-chip--sm">BLE</span>
-                  )}
-                </div>
-              ))}
             </>
           )}
         </div>

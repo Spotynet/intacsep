@@ -366,8 +366,8 @@ const BlePresenceProvider = ({children}) => {
       {children}
       {loggedIn && needsGesture && intent.shouldRun && mode !== "le" && (
         <div className="ble-session-banner" role="status">
-          <strong>BLE:</strong> toca la pantalla para activar detección automática de tags
-          vinculados (Chrome). Sigue en cualquier página mientras estés en sesión.
+          <i className="fa-solid fa-broadcast-tower" aria-hidden="true" />
+          <span>Detección BLE</span>
           <button type="button" className="ble-session-banner__btn" onClick={() => void start({fromUser: true})}>
             Activar
           </button>
@@ -375,7 +375,8 @@ const BlePresenceProvider = ({children}) => {
       )}
       {loggedIn && mode === "le" && (
         <div className="ble-session-banner ble-session-banner--active" role="status">
-          <span>{status || "Detección BLE de sesión activa"}</span>
+          <i className="fa-solid fa-location-crosshairs" aria-hidden="true" />
+          <span>Escaneando</span>
           <button type="button" className="ble-session-banner__btn" onClick={stop}>
             Detener
           </button>

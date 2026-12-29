@@ -45,10 +45,15 @@ const ModalTemplate = ({
   const modal = (
     <section className={overlayClasses}>
       <div className="pm-backdrop" onClick={onClose}></div>
-      <div className={containerClasses} style={containerStyle}>
+        <div
+          className={containerClasses}
+          style={containerStyle}
+          role="dialog"
+          aria-modal="true"
+        >
         <div className="pm-header">
           {typeof title === "string" ? <h2>{title}</h2> : title}
-          <button className="pm-close" onClick={onClose}>
+          <button type="button" className="pm-close" onClick={onClose} aria-label="Cerrar">
             ×
           </button>
         </div>

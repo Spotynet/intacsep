@@ -789,13 +789,29 @@ app.get("/bitacoras", async (req, res) => {
       : [];
     const planMap = Object.fromEntries(planDocs.map(p => [p._id.toString(), p]));
 
-    const enriched = bitacoras.map(b => ({
-      ...b.toObject(),
-      // When destino/origen is a name string (edited bitácora fallback), use it directly
-      destino_nombre: destinoMap[b.destino] || (!isObjectId(b.destino) ? b.destino : "") || "",
-      origen_nombre:  origenMap[b.origen]   || (!isObjectId(b.origen)  ? b.origen  : "") || "",
-      planDeEmbarque: planMap[b.planDeEmbarque_id?.toString()] || null,
-    }));
+    const bitIds = bitacoras.map((b) => b._id);
+    const linkedTags = bitIds.length
+      ? await BleTag.find({ active: true, bitacora: { $in: bitIds } }).select("bitacora label").lean()
+      : [];
+    const tagsByBit = new Map();
+    for (const tag of linkedTags) {
+      const key = String(tag.bitacora);
+      if (!tagsByBit.has(key)) tagsByBit.set(key, []);
+      tagsByBit.get(key).push(tag.label || "Tag");
+    }
+
+    const enriched = bitacoras.map(b => {
+      const bleTagLabels = tagsByBit.get(b._id.toString()) || [];
+      return {
+        ...b.toObject(),
+        // When destino/origen is a name string (edited bitácora fallback), use it directly
+        destino_nombre: destinoMap[b.destino] || (!isObjectId(b.destino) ? b.destino : "") || "",
+        origen_nombre:  origenMap[b.origen]   || (!isObjectId(b.origen)  ? b.origen  : "") || "",
+        planDeEmbarque: planMap[b.planDeEmbarque_id?.toString()] || null,
+        bleTagCount: bleTagLabels.length,
+        bleTagLabels,
+      };
+    });
 
     res.status(200).json({
       bitacoras: enriched,
@@ -4205,6 +4221,57 @@ app.get("/wialon/units", async (req, res) => {
   } catch (err) {
     console.error("Wialon units proxy error:", err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Latest Intacsep client for each Wialon unit, taken from bitácora GPS links.
+// Open bitácoras win over closed ones; within the same state, the newest update wins.
+app.get("/wialon/unit-clientes", requireAppAuth, async (req, res) => {
+  try {
+    const user = req.session.user;
+    const role = user?.role ? await Role.findOne({ name: user.role }) : null;
+    const query = {
+      deleted: { $ne: true },
+      "transportes.gpsUnits.0": { $exists: true },
+    };
+    if (role?.client_access === "specific" && role.allowed_clients?.length) {
+      query.cliente = { $in: role.allowed_clients.map((ac) => ac.client_name) };
+    }
+
+    const bits = await Bitacora.find(query)
+      .select("cliente status transportes.gpsUnits.wialonId updatedAt")
+      .lean();
+
+    const rankOf = (bit) => {
+      const closed = String(bit.status || "").toLowerCase().startsWith("cerrada");
+      const updated = new Date(bit.updatedAt || 0).getTime() || 0;
+      return (closed ? 0 : 1e15) + updated;
+    };
+
+    const best = {};
+    for (const bit of bits) {
+      const cliente = String(bit.cliente || "").trim();
+      if (!cliente) continue;
+      const rank = rankOf(bit);
+      for (const transporte of bit.transportes || []) {
+        for (const gps of transporte.gpsUnits || []) {
+          const id = String(gps?.wialonId || "").trim();
+          if (!id) continue;
+          if (!best[id] || rank >= best[id].rank) best[id] = { cliente, rank };
+        }
+      }
+    }
+
+    const byUnitId = {};
+    for (const [id, info] of Object.entries(best)) {
+      byUnitId[id] = info.cliente;
+      const numeric = Number(id);
+      if (!Number.isNaN(numeric)) byUnitId[String(numeric)] = info.cliente;
+    }
+    res.json({ byUnitId });
+  } catch (err) {
+    console.error("Wialon unit clientes error:", err);
+    res.status(500).json({ error: "No se pudieron cargar los clientes de las unidades." });
   }
 });
 
@@ -10164,12 +10231,74 @@ const attachLastSightings = async (tags) => {
 
 const normClienteName = (s) => String(s || "").trim().toUpperCase();
 
+const normalizeBleMac = (value) => {
+  if (value == null || String(value).trim() === "") return null;
+  const raw = String(value).trim();
+  const labeled = raw.match(
+    /(?:MAC(?:\s*ADDRESS)?|ADDR(?:ESS)?)\s*[:=]?\s*([0-9A-Fa-f:.\-\s]{12,})/i,
+  );
+  const candidate = (labeled ? labeled[1] : raw).trim();
+  if (/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-/.test(candidate)) return null;
+  if (candidate.replace(/[0-9A-Fa-f:.\-\s]/g, "")) return null;
+  const hex = candidate.toUpperCase().replace(/[^0-9A-F]/g, "");
+  if (hex.length !== 12) return null;
+  return hex.match(/.{2}/g).join(":");
+};
+
+const BLE_MAC_TAG_ID = /^mac:([0-9A-F]{12})$/i;
+
+const bleIdLooksLikeMac = (bleId) => !!normalizeBleMac(bleId);
+
+/**
+ * Resolve the tag identity from a request body.
+ * - Radio id from Web Bluetooth (Chrome Android): stored as-is.
+ * - `mac:<12 hex>`: tag registered by QR / printed MAC without a linked
+ *   advertisement; must agree with `mac`, which is filled in when omitted.
+ * A bare MAC is never accepted as the radio id.
+ */
+const resolveBleTagIdentity = (body) => {
+  const raw = String(body?.bleId || "").trim();
+  if (!raw) return { error: "bleId is required" };
+  const macTag = raw.match(BLE_MAC_TAG_ID);
+  if (macTag) {
+    const hex = macTag[1].toUpperCase();
+    const fromId = hex.match(/.{2}/g).join(":");
+    if (body.mac && normalizeBleMac(body.mac) !== fromId) {
+      return { error: `La MAC no coincide con el ID del tag (${fromId}).` };
+    }
+    body.mac = fromId;
+    return { bleId: `mac:${hex}` };
+  }
+  if (bleIdLooksLikeMac(raw)) {
+    return {
+      error: "Una MAC sola no es un ID Bluetooth. Regístrala como MAC del tag (QR o escrita).",
+    };
+  }
+  return { bleId: raw };
+};
+
+const sendBleMacConflict = (res, err) => {
+  if (err?.code !== 11000) return false;
+  const key = err.keyPattern || err.keyValue || {};
+  if (key.mac != null || err.keyValue?.mac) {
+    res.status(409).json({ error: "Esa MAC ya está registrada en otro tag" });
+    return true;
+  }
+  res.status(409).json({ error: "Ese ID de tag ya está registrado" });
+  return true;
+};
+
 app.get("/ble-tags", async (req, res) => {
   try {
-    const { active, unassigned, bitacora, cliente } = req.query;
+    const { active, unassigned, bitacora, cliente, mac: macQuery } = req.query;
     const query = {};
     if (active === "true") query.active = true;
     if (active === "false") query.active = false;
+    if (macQuery) {
+      const mac = normalizeBleMac(macQuery);
+      if (!mac) return res.status(400).json({ error: "MAC inválida. Usa 12 caracteres hex, ej. F0:C8:AA:BB:CC:DD" });
+      query.mac = mac;
+    }
     if (unassigned === "true") {
       query.$or = [{ bitacora: null }, { bitacora: { $exists: false } }];
     }
@@ -10197,10 +10326,11 @@ app.get("/ble-tags", async (req, res) => {
 
 app.post("/ble-tags", async (req, res) => {
   try {
-    const bleId = String(req.body.bleId || "").trim();
+    const identity = resolveBleTagIdentity(req.body);
+    if (identity.error) return res.status(400).json({ error: identity.error });
+    const { bleId } = identity;
     const label = String(req.body.label || "").trim();
     const cliente = req.body.cliente ? normClienteName(req.body.cliente) : null;
-    if (!bleId) return res.status(400).json({ error: "bleId is required" });
     if (!label) return res.status(400).json({ error: "label is required" });
     if (!cliente) return res.status(400).json({ error: "cliente is required" });
 
@@ -10234,6 +10364,19 @@ app.post("/ble-tags", async (req, res) => {
     const hasTxIntervalField = Object.prototype.hasOwnProperty.call(req.body, "txIntervalSeg");
     const hasTxStatusField = Object.prototype.hasOwnProperty.call(req.body, "txIntervalStatus");
 
+    const mac = normalizeBleMac(req.body.mac);
+    if (req.body.mac && !mac) {
+      return res.status(400).json({ error: "MAC inválida. Usa 12 caracteres hex, ej. F0:C8:AA:BB:CC:DD" });
+    }
+    if (mac) {
+      const macOwner = await BleTag.findOne({ mac, bleId: { $ne: bleId } }).select("bleId label");
+      if (macOwner) {
+        return res.status(409).json({
+          error: `La MAC ${mac} ya está registrada en «${macOwner.label || macOwner.bleId}»`,
+        });
+      }
+    }
+
     const payload = {
       bleId,
       label,
@@ -10249,6 +10392,8 @@ app.post("/ble-tags", async (req, res) => {
       active: req.body.active !== false,
       registeredBy,
     };
+
+    if (mac) payload.mac = mac;
 
     if (hasTxIntervalField) {
       if (req.body.txIntervalSeg == null || req.body.txIntervalSeg === "") {
@@ -10305,6 +10450,7 @@ app.post("/ble-tags", async (req, res) => {
     res.status(201).json(tag);
   } catch (err) {
     console.error("Error upserting ble-tag:", err);
+    if (sendBleMacConflict(res, err)) return;
     res.status(500).json({ error: err.message });
   }
 });
@@ -10358,8 +10504,9 @@ app.post("/bitacoras/:id/ble-tags", async (req, res) => {
     const bit = await Bitacora.findById(req.params.id);
     if (!bit) return res.status(404).json({ error: "Bitácora no encontrada" });
 
-    const bleId = String(req.body.bleId || "").trim();
-    if (!bleId) return res.status(400).json({ error: "bleId is required" });
+    const identity = resolveBleTagIdentity(req.body);
+    if (identity.error) return res.status(400).json({ error: identity.error });
+    const { bleId } = identity;
 
     const actor =
       req.session?.user?.email ||
@@ -10410,7 +10557,19 @@ app.post("/bitacoras/:id/ble-tags", async (req, res) => {
           error: "label is required when creating a new tag on this bitácora",
         });
       }
-      tag = new BleTag({
+      const mac = normalizeBleMac(req.body.mac);
+      if (req.body.mac && !mac) {
+        return res.status(400).json({ error: "MAC inválida. Usa 12 caracteres hex, ej. F0:C8:AA:BB:CC:DD" });
+      }
+      if (mac) {
+        const macOwner = await BleTag.findOne({ mac }).select("bleId label");
+        if (macOwner) {
+          return res.status(409).json({
+            error: `La MAC ${mac} ya está registrada en «${macOwner.label || macOwner.bleId}»`,
+          });
+        }
+      }
+      const created = {
         bleId,
         label,
         name: req.body.name ? String(req.body.name).trim() : null,
@@ -10419,7 +10578,9 @@ app.post("/bitacoras/:id/ble-tags", async (req, res) => {
         clienteId: clientDoc?._id || null,
         registeredBy: actor,
         active: true,
-      });
+      };
+      if (mac) created.mac = mac;
+      tag = new BleTag(created);
     } else if (req.body.label) {
       tag.label = String(req.body.label).trim();
     }
@@ -10454,12 +10615,26 @@ app.post("/bitacoras/:id/ble-tags", async (req, res) => {
     tag.active = true;
     if (req.body.placa) tag.placa = String(req.body.placa).trim().toUpperCase();
     if (req.body.name) tag.name = String(req.body.name).trim();
+    if (req.body.mac) {
+      const mac = normalizeBleMac(req.body.mac);
+      if (!mac) {
+        return res.status(400).json({ error: "MAC inválida. Usa 12 caracteres hex, ej. F0:C8:AA:BB:CC:DD" });
+      }
+      const macOwner = await BleTag.findOne({ mac, bleId: { $ne: tag.bleId } }).select("bleId label");
+      if (macOwner) {
+        return res.status(409).json({
+          error: `La MAC ${mac} ya está registrada en «${macOwner.label || macOwner.bleId}»`,
+        });
+      }
+      tag.mac = mac;
+    }
 
     await tag.save();
     const [enriched] = await attachLastSightings([tag]);
     res.status(201).json(enriched);
   } catch (err) {
     console.error("Error linking ble-tag to bitácora:", err);
+    if (sendBleMacConflict(res, err)) return;
     res.status(500).json({ error: err.message });
   }
 });

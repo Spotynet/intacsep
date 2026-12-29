@@ -133,6 +133,21 @@ export const fetchBitacoras = async (
   return data;
 };
 
+export const fetchWialonUnitClientes = async () => {
+  try {
+    const response = await authFetch(`${baseUrl}/wialon/unit-clientes`, {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!response.ok) return { byUnitId: {} };
+    const data = await response.json();
+    return data && typeof data.byUnitId === "object" && data.byUnitId !== null ? data : { byUnitId: {} };
+  } catch (e) {
+    console.error("Error fetching Wialon unit clients:", e);
+    return { byUnitId: {} };
+  }
+};
+
 // Returns { byId: { <bitacoraMongoId>: [enabledAlertName, ...] } } for OPEN
 // bitácoras whose transporte GPS units are covered by any ENABLED Wialon
 // notification rule. Soft-fails to { byId: {} } on error.
@@ -152,7 +167,7 @@ export const fetchOpenBitacorasWithWialonAlerts = async () => {
 };
 
 
-export const fetchClients = async (userRoleData = null) => {
+export const fetchClients = async (userRoleData = null, {throwOnError = false} = {}) => {
   try {
     const response = await authFetch(`${baseUrl}/clients`, {
       method: "GET",
@@ -170,6 +185,7 @@ export const fetchClients = async (userRoleData = null) => {
     return allClients;
   } catch (e) {
     console.error("Error fetching clients:", e);
+    if (throwOnError) throw e;
     return [];
   }
 };
@@ -351,13 +367,14 @@ export const flushWialon = async (integrationId) => {
 
 // ── BLE tags + sightings (BLE Intacsep) ──────────────────────────────────────
 
-export const fetchBleTags = async ({ active, unassigned, bitacora, cliente } = {}) => {
+export const fetchBleTags = async ({ active, unassigned, bitacora, cliente, mac } = {}) => {
   const params = new URLSearchParams();
   if (active === true) params.set("active", "true");
   if (active === false) params.set("active", "false");
   if (unassigned === true) params.set("unassigned", "true");
   if (bitacora) params.set("bitacora", bitacora);
   if (cliente) params.set("cliente", cliente);
+  if (mac) params.set("mac", mac);
   const qs = params.toString();
   const response = await authFetch(`${baseUrl}/ble-tags${qs ? `?${qs}` : ""}`, {
     method: "GET",

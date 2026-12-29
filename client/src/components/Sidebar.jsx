@@ -338,8 +338,8 @@ const Sidebar = () => {
                       )}
                       {showBleIntacsep && (
                         <li onClick={() => navigate("/ble-intacsep")} className={isActive("/ble-intacsep") ? "active" : ""}>
-                          <i className="fa fa-bluetooth"></i>
-                          <span>BLE Intacsep</span>
+                          <i className="fa fa-broadcast-tower"></i>
+                          <span>Tags BLE</span>
                         </li>
                       )}
                     </ul>

@@ -79,6 +79,31 @@ describe("buildLinkedIdSet / matchDeviceToTrackableTag", () => {
       null,
     );
   });
+
+  it("matches a linked H1 by printed MAC when the advertisement name carries the suffix", () => {
+    const tags = [
+      {
+        bleId: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1:2",
+        mac: "F0:C8:AA:BB:CC:DD",
+        active: true,
+        bitacora: "x",
+        label: "H1 tarima",
+      },
+    ];
+    const matched = matchDeviceToTrackableTag(
+      {
+        bleId: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1:2",
+        name: "KTBBBBCCDD",
+        ibeacon: {
+          uuid: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825",
+          major: 1,
+          minor: 2,
+        },
+      },
+      tags,
+    );
+    assert.equal(matched?.label, "H1 tarima");
+  });
 });
 
 describe("throttle / shouldPostSighting", () => {

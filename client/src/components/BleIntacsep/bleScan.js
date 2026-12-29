@@ -1,3 +1,5 @@
+import {advertisementMacCandidates} from "./bleMac.js";
+
 /** Parse Apple iBeacon from BLE manufacturer data (company 0x004C). */
 export const parseIBeacon = (manufacturerData) => {
   if (!manufacturerData) return null;
@@ -49,6 +51,7 @@ export const buildBleCandidateIds = ({deviceId, ibeacon, name, bleId} = {}) => {
     ids.push(`${ibeacon.uuid}:${ibeacon.major}:${ibeacon.minor}`);
   }
   if (name) ids.push(`name:${name}`);
+  ids.push(...advertisementMacCandidates({deviceId, ibeacon, name}));
   return [...new Set(ids.filter(Boolean))];
 };
 
@@ -69,13 +72,26 @@ export const resolveLinkedBleId = (device, linkedIds) => {
   return null;
 };
 
+const LE_SCAN_FLAG = "chrome://flags/#enable-experimental-web-platform-features";
+
+/**
+ * Chrome Android ships requestDevice (system picker) but keeps requestLEScan
+ * behind an experimental flag, and hides navigator.bluetooth on http://.
+ */
 export const getBluetoothSupport = () => {
+  const secure = typeof window === "undefined" || window.isSecureContext !== false;
   const hasApi = typeof navigator !== "undefined" && !!navigator.bluetooth;
-  return {
-    hasApi,
-    canRequestDevice: hasApi && typeof navigator.bluetooth.requestDevice === "function",
-    canLeScan: hasApi && typeof navigator.bluetooth.requestLEScan === "function",
-  };
+  const canRequestDevice = hasApi && typeof navigator.bluetooth.requestDevice === "function";
+  const canLeScan = hasApi && typeof navigator.bluetooth.requestLEScan === "function";
+  let reason = "";
+  if (!secure) {
+    reason = "Bluetooth y cámara requieren HTTPS. Abre Intacsep con https://.";
+  } else if (!hasApi) {
+    reason = "Este navegador no tiene Web Bluetooth. Usa Chrome en Android, o registra con QR o MAC.";
+  } else if (!canLeScan) {
+    reason = `Chrome no tiene activado el escaneo continuo. Usa «Elegir dispositivo», o activa ${LE_SCAN_FLAG} y reinicia Chrome.`;
+  }
+  return {secure, hasApi, canRequestDevice, canLeScan, reason};
 };
 
 export const getPhoneGps = () =>
@@ -138,11 +154,20 @@ const waitForDeviceAdvertisement = async (device, waitMs = 2500) => {
   });
 };
 
-export const pickBluetoothDevice = async () => {
-  const device = await navigator.bluetooth.requestDevice({
-    acceptAllDevices: true,
-    optionalServices: ["battery_service", "generic_access"],
-  });
+/**
+ * Open Chrome's Bluetooth picker. With `namePrefixes` (derived from a printed
+ * MAC) the picker lists only the matching tag instead of every device.
+ */
+export const pickBluetoothDevice = async ({namePrefixes = []} = {}) => {
+  if (!navigator.bluetooth?.requestDevice) {
+    throw new Error(getBluetoothSupport().reason || "Web Bluetooth no disponible.");
+  }
+  const optionalServices = ["battery_service", "generic_access"];
+  const device = await navigator.bluetooth.requestDevice(
+    namePrefixes.length
+      ? {filters: namePrefixes.map((namePrefix) => ({namePrefix})), optionalServices}
+      : {acceptAllDevices: true, optionalServices},
+  );
 
   // Prefer stable iBeacon uuid:major:minor when the browser exposes ads after pick.
   const {ibeacon, rssi} = await waitForDeviceAdvertisement(device);
@@ -170,8 +195,8 @@ export const pickBluetoothDevice = async () => {
  * (mainly Chrome on Android). Returns a stop() function.
  */
 export const startLeScan = async (onAdvertisement) => {
-  if (typeof navigator.bluetooth.requestLEScan !== "function") {
-    throw new Error("requestLEScan no está disponible en este navegador.");
+  if (!navigator.bluetooth || typeof navigator.bluetooth.requestLEScan !== "function") {
+    throw new Error(getBluetoothSupport().reason);
   }
 
   const scan = await navigator.bluetooth.requestLEScan({

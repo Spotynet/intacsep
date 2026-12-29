@@ -2,7 +2,6 @@ import {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import CellBadge from "../CellBadge";
 import ModalTemplate from "../ModalTemplate";
 import {Select} from "../Select";
-import {TextInput} from "../TextInput";
 import {
   createBleSighting,
   fetchBitacoraBleTags,
@@ -13,19 +12,30 @@ import {
 import {
   getBluetoothSupport,
   getPhoneGps,
-  pickBluetoothDevice,
-  resolveLinkedBleId,
   startLeScan,
 } from "../BleIntacsep/bleScan";
+import {formatMacAddress} from "../BleIntacsep/bleMac";
+import {matchDeviceToTrackableTag} from "../BleIntacsep/blePresenceLogic";
 import {useBlePresence} from "../../context/BlePresenceProvider";
 
 const formatTime = (iso) => {
   if (!iso) return "—";
   try {
-    return new Date(iso).toLocaleString();
+    return new Date(iso).toLocaleString("es-MX", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   } catch {
     return iso;
   }
+};
+
+const shortBleId = (id) => {
+  const value = String(id || "");
+  if (!value) return "—";
+  return value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value;
 };
 
 const formatCoords = (lat, lng) => {
@@ -90,18 +100,12 @@ const BitacoraBlePanel = ({
   const [modalStatus, setModalStatus] = useState("");
   const [context, setContext] = useState(null);
   const [tags, setTags] = useState([]);
-  const [availableTags, setAvailableTags] = useState([]);
+  const [inventoryTags, setInventoryTags] = useState([]);
+  const [inventoryLoading, setInventoryLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const [mode, setMode] = useState("detect"); // detect | existing | manual
   const [selectedBleId, setSelectedBleId] = useState(null);
-  const [manualBleId, setManualBleId] = useState("");
-  const [label, setLabel] = useState("");
   const [transporteKey, setTransporteKey] = useState(null);
-
-  const [nearby, setNearby] = useState({});
-  const [scanMode, setScanMode] = useState("idle"); // idle | le (modal detect)
-  const [detectedDevice, setDetectedDevice] = useState(null);
   const [gps, setGps] = useState(null);
 
   // Continuous presence tracking for already-linked tags (panel open)
@@ -113,11 +117,12 @@ const BitacoraBlePanel = ({
   const [needsGesture, setNeedsGesture] = useState(false);
   const [optedOut, setOptedOut] = useState(() => isBlePresenceOptedOut(bitacoraMongoId));
 
-  const stopScanRef = useRef(null);
   const stopPresenceRef = useRef(null);
   const presenceGpsTimerRef = useRef(null);
   const linkedIdsRef = useRef(new Set());
   const tagsByIdRef = useRef({});
+  const tagsRef = useRef([]);
+  const clientTagsRef = useRef([]);
   const lastPostRef = useRef({});
   const trackingGpsRef = useRef(null);
   const unmatchedAdsRef = useRef(0);
@@ -136,6 +141,7 @@ const BitacoraBlePanel = ({
     const byId = {};
     for (const t of tags || []) byId[t.bleId] = t;
     tagsByIdRef.current = byId;
+    tagsRef.current = tags || [];
   }, [tags]);
 
   useEffect(() => {
@@ -177,7 +183,7 @@ const BitacoraBlePanel = ({
       onTrackingStateChangeRef.current?.({
         mode: sessionPresence.mode,
         needsGesture: sessionPresence.needsGesture,
-        tagCount: Math.max(tags.length, sessionPresence.trackableCount || 0),
+        tagCount: tags.length,
         canLeScan: !!sessionPresence.canLeScan,
         optedOut: !!sessionPresence.optedOut,
       });
@@ -224,14 +230,6 @@ const BitacoraBlePanel = ({
     load();
   }, [load]);
 
-  const stopScans = useCallback(() => {
-    if (stopScanRef.current) {
-      stopScanRef.current();
-      stopScanRef.current = null;
-    }
-    setScanMode("idle");
-  }, []);
-
   const stopPresenceTracking = useCallback(() => {
     if (stopPresenceRef.current) {
       stopPresenceRef.current();
@@ -246,10 +244,9 @@ const BitacoraBlePanel = ({
 
   useEffect(
     () => () => {
-      stopScans();
       stopPresenceTracking();
     },
-    [stopScans, stopPresenceTracking],
+    [stopPresenceTracking],
   );
 
   const throttleMsForTag = useCallback((bleId) => {
@@ -265,8 +262,9 @@ const BitacoraBlePanel = ({
 
   const persistLinkedSighting = useCallback(
     async (device) => {
-      // Match opaque requestDevice ids AND iBeacon uuid:major:minor for the same tag.
-      const bleId = resolveLinkedBleId(device, linkedIdsRef.current);
+      // Match opaque requestDevice ids, iBeacon uuid:major:minor, and printed H1 MAC hints.
+      const tag = matchDeviceToTrackableTag(device, tagsRef.current);
+      const bleId = tag?.bleId || null;
       if (!bleId) {
         unmatchedAdsRef.current += 1;
         if (unmatchedAdsRef.current === 8) {
@@ -397,7 +395,6 @@ const BitacoraBlePanel = ({
     setTrackingError("");
     unmatchedAdsRef.current = 0;
     stopPresenceTracking();
-    stopScans();
     try {
       setTrackingStatus("Obteniendo GPS e iniciando escaneo…");
       const gpsResult = await refreshTrackingGps();
@@ -445,27 +442,11 @@ const BitacoraBlePanel = ({
     sessionPresence,
     startPresenceGpsRefresh,
     stopPresenceTracking,
-    stopScans,
     support.canLeScan,
     useSessionScan,
   ]);
 
   startPresenceLeScanRef.current = startPresenceLeScan;
-
-  const stopPresenceTrackingUser = useCallback(() => {
-    userStoppedRef.current = true;
-    setOptedOut(true);
-    setBlePresenceOptOut(bitacoraMongoId, true);
-    setNeedsGesture(false);
-    if (useSessionScan) {
-      sessionPresence.stop();
-      setTrackingStatus("Detección BLE de sesión detenida.");
-    } else {
-      stopPresenceTracking();
-      setTrackingStatus("Seguimiento detenido (no se reanudará solo en esta sesión).");
-    }
-    setTrackingError("");
-  }, [bitacoraMongoId, sessionPresence, stopPresenceTracking, useSessionScan]);
 
   // Pause Bluetooth while the link modal runs; session scan resumes afterward.
   const pausedByModalRef = useRef(false);
@@ -586,6 +567,44 @@ const BitacoraBlePanel = ({
     sessionPresence.mode,
   ]);
 
+  const tagIsUsed = (tag) => !!(tag?.bitacora || tag?.bitacoraId);
+
+  const selectedTag = useMemo(
+    () => inventoryTags.find((t) => t.bleId === selectedBleId) || null,
+    [inventoryTags, selectedBleId],
+  );
+
+  const inventoryOptions = useMemo(
+    () =>
+      [...inventoryTags]
+        .sort((a, b) => Number(tagIsUsed(a)) - Number(tagIsUsed(b)))
+        .map((tag) => {
+          const used = tagIsUsed(tag);
+          const usedOn = tag.bitacoraId || tag.bitacora;
+          const status = used ? `En ${usedOn}` : "Libre";
+          const name = tag.label || "Sin etiqueta";
+          const identity = tag.mac || shortBleId(tag.bleId);
+          return {
+            value: tag.bleId,
+            label: [name, identity, status].filter(Boolean).join(" · "),
+            display: (
+              <span className="bit-ble-option">
+                <span className="bit-ble-option__text">
+                  <strong>{name}</strong>
+                  <span>{identity}</span>
+                </span>
+                <CellBadge
+                  label={status}
+                  variant={used ? "yellow" : "green"}
+                  className="cell-badge--nowrap"
+                />
+              </span>
+            ),
+          };
+        }),
+    [inventoryTags],
+  );
+
   const transporteOptions = useMemo(() => {
     const list = context?.transportes || [];
     return list.map((t) => ({
@@ -594,48 +613,15 @@ const BitacoraBlePanel = ({
     }));
   }, [context]);
 
-  const availableOptions = useMemo(
-    () =>
-      availableTags.map((t) => ({
-        value: t.bleId,
-        label: `${t.label} (${t.bleId})`,
-      })),
-    [availableTags],
-  );
-
-  const nearbyList = useMemo(
-    () =>
-      Object.values(nearby).sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999)),
-    [nearby],
-  );
-
-  const ingestNearby = (devices) => {
-    const nowIso = new Date().toISOString();
-    setNearby((prev) => {
-      const next = {...prev};
-      for (const d of devices) {
-        next[d.bleId] = {...d, seenAt: d.seenAt || nowIso};
-      }
-      return next;
-    });
-  };
-
   const resetModalForm = useCallback(() => {
-    setMode("detect");
     setSelectedBleId(null);
-    setManualBleId("");
-    setLabel("");
     setTransporteKey(null);
-    setNearby({});
-    setDetectedDevice(null);
     setModalError("");
     setModalStatus("");
     setGps(null);
-    stopScans();
-  }, [stopScans]);
+  }, []);
 
   const closeModal = () => {
-    stopScans();
     onLinkModalOpenChange?.(false);
   };
 
@@ -645,20 +631,31 @@ const BitacoraBlePanel = ({
     resetModalForm();
     // Wait for bitácora client context so we never list tags of other clients.
     if (!context?.cliente) {
-      setAvailableTags([]);
+      setInventoryTags([]);
+      clientTagsRef.current = [];
       return undefined;
     }
     let cancelled = false;
+    setInventoryLoading(true);
     (async () => {
       try {
-        const free = await fetchBleTags({
-          unassigned: true,
+        const all = await fetchBleTags({
           active: true,
           cliente: context.cliente,
         });
-        if (!cancelled) setAvailableTags(free || []);
+        const list = all || [];
+        if (!cancelled) {
+          clientTagsRef.current = list;
+          setInventoryTags(list);
+        }
       } catch {
-        if (!cancelled) setAvailableTags([]);
+        if (!cancelled) {
+          setInventoryTags([]);
+          clientTagsRef.current = [];
+          setModalError("No se pudo cargar el inventario de tags.");
+        }
+      } finally {
+        if (!cancelled) setInventoryLoading(false);
       }
     })();
     return () => {
@@ -676,57 +673,6 @@ const BitacoraBlePanel = ({
     setGps(result);
     setModalStatus("GPS del teléfono listo.");
     return result;
-  };
-
-  const handlePickDevice = async () => {
-    setModalError("");
-    try {
-      setModalStatus("Abriendo selector Bluetooth… Acerca el tag.");
-      const device = await pickBluetoothDevice();
-      ingestNearby([device]);
-      setDetectedDevice(device);
-      setManualBleId(device.bleId);
-      if (!label) setLabel(device.name && device.name !== "Sin nombre" ? device.name : "");
-      setModalStatus(`Detectado: ${device.name || device.bleId}`);
-      await handleRefreshGps();
-    } catch (err) {
-      if (err?.name === "NotFoundError") {
-        setModalStatus("Selección cancelada.");
-      } else {
-        setModalError(err?.message || "No se pudo detectar el dispositivo.");
-        setModalStatus("");
-      }
-    }
-  };
-
-  const handleStartLeScan = async () => {
-    setModalError("");
-    stopScans();
-    try {
-      setModalStatus("Escaneando BLE…");
-      await handleRefreshGps();
-      const stop = await startLeScan((device) => ingestNearby([device]));
-      stopScanRef.current = stop;
-      setScanMode("le");
-      setModalStatus("Escaneo LE activo. Toca un dispositivo de la lista.");
-    } catch (err) {
-      setModalError(
-        err?.message ||
-          "Escaneo LE no disponible. Usa «Detectar tag» (Chrome Android).",
-      );
-      setModalStatus("");
-      setScanMode("idle");
-    }
-  };
-
-  const handleSelectDetected = (device) => {
-    setDetectedDevice(device);
-    setManualBleId(device.bleId);
-    setSelectedBleId(null);
-    if (!label.trim() && device.name && device.name !== "Sin nombre") {
-      setLabel(device.name.replace(/^H8 Mock ·\s*/i, ""));
-    }
-    setModalStatus(`Seleccionado: ${device.bleId}`);
   };
 
   const resolveTransporte = () => {
@@ -749,44 +695,25 @@ const BitacoraBlePanel = ({
     setSaving(true);
     setModalError("");
     try {
-      let bleId = null;
-      let payloadLabel = null;
-      let deviceName = null;
-
-      if (mode === "existing") {
-        bleId = selectedBleId;
-        const picked = availableTags.find((t) => t.bleId === bleId);
-        payloadLabel = picked?.label || null;
-      } else if (mode === "detect") {
-        bleId = detectedDevice?.bleId || manualBleId.trim();
-        deviceName = detectedDevice?.name || null;
-        if (!label.trim()) {
-          throw new Error("Pon una etiqueta al tag detectado (ej. Tarima 1).");
-        }
-        payloadLabel = label.trim();
-      } else {
-        bleId = manualBleId.trim();
-        if (!label.trim()) {
-          throw new Error("La etiqueta es obligatoria.");
-        }
-        payloadLabel = label.trim();
+      const picked = inventoryTags.find((t) => t.bleId === selectedBleId);
+      if (!picked?.bleId) {
+        throw new Error("Elige un tag del inventario.");
       }
-
-      if (!bleId) {
+      if (tagIsUsed(picked)) {
         throw new Error(
-          mode === "detect"
-            ? "Detecta un tag primero (o elígelo de la lista)."
-            : "Selecciona o escribe el ID del tag.",
+          `Ese tag ya está en la bitácora ${picked.bitacoraId || picked.bitacora}.`,
         );
       }
-
+      const bleId = picked.bleId;
+      const payloadLabel = picked.label || null;
       const {transporteInternalId, transporteId} = resolveTransporte();
       const payload = {
         bleId,
         transporteInternalId,
         transporteId,
         label: payloadLabel,
-        name: deviceName && deviceName !== "Sin nombre" ? deviceName : null,
+        name: picked.name || null,
+        mac: formatMacAddress(picked.mac) || null,
       };
 
       await linkBleTagToBitacora(bitacoraMongoId, payload);
@@ -806,13 +733,13 @@ const BitacoraBlePanel = ({
       try {
         const saved = await createBleSighting({
           bleId,
-          rssi: detectedDevice?.rssi ?? null,
+          rssi: null,
           lat: typeof gpsForSighting?.lat === "number" ? gpsForSighting.lat : null,
           lng: typeof gpsForSighting?.lng === "number" ? gpsForSighting.lng : null,
           accuracy:
             typeof gpsForSighting?.accuracy === "number" ? gpsForSighting.accuracy : null,
-          seenAt: detectedDevice?.seenAt || new Date().toISOString(),
-          source: detectedDevice?.source || "phone",
+          seenAt: new Date().toISOString(),
+          source: "phone",
           label: payloadLabel,
           createEvent: !!eventosEnabled,
         });
@@ -825,12 +752,6 @@ const BitacoraBlePanel = ({
             "Tag vinculado, pero no se pudo guardar la detección/posición en la base de datos.",
         );
       }
-
-      const linkedWithOpaqueOnly =
-        mode === "detect" &&
-        detectedDevice &&
-        !detectedDevice.ibeacon &&
-        detectedDevice.source === "requestDevice";
 
       closeModal();
       userStoppedRef.current = false;
@@ -851,11 +772,6 @@ const BitacoraBlePanel = ({
       if (bleEventCreated) parts.push("Evento de bitácora creado.");
       else if (eventosEnabled && sightingSaved && typeof gpsForSighting?.lat === "number") {
         parts.push("Evento BLE no creado (dedupe o configuración).");
-      }
-      if (linkedWithOpaqueOnly) {
-        parts.push(
-          "Si el seguimiento no detecta el tag, re-vincula con «Escanear LE».",
-        );
       }
       const started = support.canLeScan
         ? await startPresenceLeScanRef.current?.({fromUser: true})
@@ -890,480 +806,220 @@ const BitacoraBlePanel = ({
     }
   };
 
-  const switchMode = (next) => {
-    if (next !== "detect") stopScans();
-    setMode(next);
-    setModalError("");
+  const scanning =
+    (useSessionScan ? sessionPresence.mode : trackingMode) === "le";
+  const gestureNeeded =
+    !!(useSessionScan ? sessionPresence.needsGesture : needsGesture) &&
+    support.canLeScan &&
+    !scanning;
+  const intervalSeg = Math.max(5, Number(posicionIntervaloSeg) || 30);
+  const linkReady = !!selectedTag && !tagIsUsed(selectedTag);
+
+  const startTrackingFromUser = () => {
+    userStoppedRef.current = false;
+    setOptedOut(false);
+    setBlePresenceOptOut(bitacoraMongoId, false);
+    void startPresenceLeScan({fromUser: true});
   };
 
   if (loading && !context) {
     return (
-      <div className="eventos-empty">
-        <i className="fa fa-spinner fa-spin" />
-        <p>Cargando tags BLE…</p>
+      <div className="bit-ble-panel">
+        <div className="bit-ble-loading" role="status" aria-label="Cargando tags">
+          <i className="fa fa-spinner fa-spin" />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="bit-ble-panel">
-      {context && (
-        <div className="modern-card mb-3">
-          <div className="card-header-modern">
-            <h5 className="fw-bold mb-0">
-              <i className="fa fa-bluetooth me-2" />
-              Contexto heredado de la bitácora
-            </h5>
-          </div>
-          <div className="card-body-modern">
-            <div className="row">
-              <div className="col-md-4">
-                <div className="info-group mb-2">
-                  <label className="info-label">Bitácora:</label>
-                  <span className="info-value">{context.bitacora_id}</span>
-                </div>
-              </div>
-              <div className="col-md-4">
-                <div className="info-group mb-2">
-                  <label className="info-label">Cliente:</label>
-                  <span className="info-value">{context.cliente || "—"}</span>
-                </div>
-              </div>
-              <div className="col-md-4">
-                <div className="info-group mb-2">
-                  <label className="info-label">Estatus:</label>
-                  <span className="info-value">{context.status || "—"}</span>
-                </div>
-              </div>
+      <div className="bit-ble-toolbar">
+        <div className="bit-ble-metrics">
+          <div className="bit-ble-metric">
+            <i className="fa-solid fa-broadcast-tower" aria-hidden="true" />
+            <div>
+              <strong>{tags.length}</strong>
+              <span>Tags</span>
             </div>
-            <p className="text-muted small mb-0">
-              Usa el botón <strong>+</strong> del encabezado para detectar un H8 y vincularlo.
-              Hereda cliente, transportes y GPS de esta bitácora.
-              Intervalo de posición: <strong>{Math.max(5, Number(posicionIntervaloSeg) || 30)} s</strong>
-              {" · "}
-              Eventos BLE:{" "}
-              <strong>{eventosEnabled ? "activados" : "desactivados"}</strong>
-              {" "}(configuración del cliente).
-            </p>
-            <p className="text-muted small mb-0 mt-2">
-              El tag <strong>no tiene GPS propio</strong>: la ubicación guardada es el{" "}
-              <strong>GPS del teléfono</strong> cuando detecta el beacon cerca.
-              Con sesión iniciada, Intacsep intenta detectar tags vinculados en{" "}
-              <strong>cualquier página</strong> (Chrome puede pedir un toque). Mantén el
-              teléfono <strong>desbloqueado</strong>; al bloquear o cerrar el sitio el escaneo
-              puede parar.
-            </p>
           </div>
-        </div>
-      )}
-
-      {error && (
-        <div className="alert alert-danger py-2" role="alert">
-          {error}
-        </div>
-      )}
-
-      {tags.length > 0 && (
-        <div className="modern-card mb-3">
-          <div className="card-header-modern d-flex flex-wrap align-items-center justify-content-between gap-2">
-            <h5 className="fw-bold mb-0">Seguimiento de ubicación</h5>
-            <CellBadge
-              label={
-                (useSessionScan ? sessionPresence.mode : trackingMode) === "le"
-                  ? useSessionScan
-                    ? "Sesión escaneando"
-                    : "Escaneando"
-                  : "Detenido"
-              }
-              variant={
-                (useSessionScan ? sessionPresence.mode : trackingMode) === "idle"
-                  ? "gray"
-                  : "blue"
-              }
-            />
-          </div>
-          <div className="card-body-modern">
-            <p className="small text-muted mb-3">
-              Permite GPS y acerca el teléfono a los tags vinculados. Chrome Android + HTTPS.
-              {useSessionScan
-                ? " La detección corre en toda la sesión Intacsep (no solo esta bitácora)."
-                : " Puedes cambiar de pestaña dentro de esta bitácora sin detener el seguimiento."}{" "}
-              Si Chrome bloquea el autoinicio, un toque en la pantalla lo reanuda.
-            </p>
-            {!support.canLeScan && (
-              <div className="alert alert-warning py-2 small" role="alert">
-                Este navegador no soporta <code>requestLEScan</code>. El seguimiento
-                solo funciona en Chrome Android con HTTPS (no iOS / escritorio).
-              </div>
-            )}
-            {(useSessionScan ? sessionPresence.needsGesture : needsGesture) &&
-              support.canLeScan &&
-              (useSessionScan ? sessionPresence.mode : trackingMode) === "idle" && (
-              <div className="alert alert-info py-2 small" role="status">
-                Toca <strong>Seguir ubicación</strong> (o cualquier parte de la página) para
-                activar el escaneo BLE — Chrome lo exige una vez.
-              </div>
-            )}
-            <div className="d-flex flex-wrap gap-2 mb-2">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  userStoppedRef.current = false;
-                  setOptedOut(false);
-                  setBlePresenceOptOut(bitacoraMongoId, false);
-                  void startPresenceLeScan({fromUser: true});
-                }}
-                disabled={
-                  !support.canLeScan ||
-                  showModal ||
-                  (useSessionScan
-                    ? sessionPresence.mode === "le"
-                    : trackingMode === "le" || tags.length === 0)
-                }
-                title={
-                  support.canLeScan
-                    ? "Escanea beacons vinculados y reporta GPS del teléfono"
-                    : "requestLEScan no disponible (usa Chrome Android + HTTPS)"
-                }
-              >
-                <i className="fa fa-map-marker me-1" />
-                Seguir ubicación
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={() => stopPresenceTrackingUser()}
-                disabled={
-                  useSessionScan
-                    ? sessionPresence.mode === "idle" && !sessionPresence.needsGesture
-                    : trackingMode === "idle" && !needsGesture
-                }
-              >
-                Detener
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={() => void refreshTrackingGps()}
-                disabled={
-                  useSessionScan
-                    ? sessionPresence.mode === "idle"
-                    : trackingMode === "idle"
-                }
-              >
-                Actualizar GPS
-              </button>
+          <div className={`bit-ble-metric ${scanning ? "is-live" : ""}`}>
+            <i className="fa-solid fa-location-crosshairs" aria-hidden="true" />
+            <div>
+              <strong>{scanning ? "Activo" : "Pausa"}</strong>
+              <span>Seguimiento</span>
             </div>
-            {(trackingError || trackingStatus) && (
-              <div className={`small mb-0 ${trackingError ? "text-danger" : "text-muted"}`}>
-                {trackingError || trackingStatus}
-                {trackingGps && !trackingError
-                  ? ` · GPS ${formatCoords(trackingGps.lat, trackingGps.lng)}`
-                  : ""}
-              </div>
-            )}
           </div>
-        </div>
-      )}
-
-      <div className="modern-card">
-        <div className="card-header-modern">
-          <h5 className="fw-bold mb-0">Tags BLE vinculados ({tags.length})</h5>
-        </div>
-        <div className="card-body-modern p-0">
-          <div className="table-responsive">
-            <table className="table table-hover mb-0">
-              <thead>
-                <tr>
-                  <th>Etiqueta</th>
-                  <th>ID tag</th>
-                  <th>Transmisión</th>
-                  <th>Transporte</th>
-                  <th>Última detección</th>
-                  <th>RSSI / GPS</th>
-                  {canEdit && <th />}
-                </tr>
-              </thead>
-              <tbody>
-                {tags.length === 0 ? (
-                  <tr>
-                    <td colSpan={canEdit ? 7 : 6} className="text-center text-muted py-4">
-                      No hay tags vinculados.
-                      {canEdit && " Usa «Nuevo» en el encabezado para detectar o vincular."}
-                    </td>
-                  </tr>
-                ) : (
-                  tags.map((t) => {
-                    const tr = (context?.transportes || []).find(
-                      (x) =>
-                        (t.transporteInternalId && x.internalId === t.transporteInternalId) ||
-                        (t.transporteId && x.id === t.transporteId),
-                    );
-                    const last = t.lastSighting;
-                    return (
-                      <tr key={t.bleId}>
-                        <td>
-                          <strong>{t.label}</strong>
-                          {t.name && <div className="small text-muted">{t.name}</div>}
-                        </td>
-                        <td>
-                          <code className="small">{t.bleId}</code>
-                        </td>
-                        <td>
-                          {t.txIntervalSeg != null ? `${t.txIntervalSeg} s` : "—"}
-                        </td>
-                        <td>
-                          {tr ? (
-                            <>
-                              {transporteLabel(tr)}
-                              {tr.gpsUnits?.length > 0 && (
-                                <div className="mt-1">
-                                  <CellBadge label={`${tr.gpsUnits.length} GPS`} variant="blue" />
-                                </div>
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-muted">Toda la bitácora</span>
-                          )}
-                        </td>
-                        <td>{formatTime(last?.seenAt)}</td>
-                        <td>
-                          {last?.rssi != null ? `${last.rssi} dBm` : "—"}
-                          <div className="small text-muted">
-                            {formatCoords(last?.lat, last?.lng)}
-                          </div>
-                        </td>
-                        {canEdit && (
-                          <td>
-                            <div className="action-buttons">
-                              <button
-                                type="button"
-                                className="action-btn btn-danger"
-                                title="Desvincular"
-                                onClick={() => handleUnlink(t.bleId)}
-                              >
-                                <i className="fa fa-unlink" />
-                              </button>
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+          <div className="bit-ble-metric">
+            <i className="fa-solid fa-clock" aria-hidden="true" />
+            <div>
+              <strong>{intervalSeg}s</strong>
+              <span>Posición</span>
+            </div>
+          </div>
+          <div className="bit-ble-metric">
+            <i className="fa-solid fa-bolt" aria-hidden="true" />
+            <div>
+              <strong>{eventosEnabled ? "Sí" : "No"}</strong>
+              <span>Eventos</span>
+            </div>
           </div>
         </div>
       </div>
 
+      {gestureNeeded && tags.length > 0 && (
+        <button type="button" className="bit-ble-gesture" onClick={startTrackingFromUser}>
+          <i className="fa-solid fa-hand-pointer" aria-hidden="true" />
+          <span>Activar detección</span>
+        </button>
+      )}
+
+      {(error || trackingError) && (
+        <div className="bit-ble-toast is-error" role="alert">
+          <i className="fa-solid fa-circle-exclamation" aria-hidden="true" />
+          {error || trackingError}
+        </div>
+      )}
+
+      {tags.length === 0 ? (
+        <div className="bit-ble-empty">
+          <span className="bit-ble-empty__icon" aria-hidden="true">
+            <i className="fa-solid fa-broadcast-tower" />
+          </span>
+          <strong>Sin tags vinculados</strong>
+          {canEdit && (
+            <button
+              type="button"
+              className="bit-ble-btn bit-ble-btn--primary"
+              onClick={() => onLinkModalOpenChange?.(true)}
+            >
+              <i className="fa-solid fa-plus" aria-hidden="true" />
+              Vincular tag
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="bit-ble-list">
+          {tags.map((t) => {
+            const tr = (context?.transportes || []).find(
+              (x) =>
+                (t.transporteInternalId && x.internalId === t.transporteInternalId) ||
+                (t.transporteId && x.id === t.transporteId),
+            );
+            const last = t.lastSighting;
+            const hasGps = last?.lat != null && last?.lng != null;
+            return (
+              <article key={t.bleId} className={`bit-ble-card ${last?.seenAt ? "is-seen" : ""}`}>
+                <div className="bit-ble-card__icon" aria-hidden="true">
+                  <i className="fa-solid fa-broadcast-tower" />
+                </div>
+                <div className="bit-ble-card__main">
+                  <div className="bit-ble-card__title">
+                    <strong>{t.label}</strong>
+                    {t.txIntervalSeg != null && (
+                      <CellBadge label={`${t.txIntervalSeg} s`} variant="gray" />
+                    )}
+                    {last?.rssi != null && (
+                      <CellBadge label={`${last.rssi} dBm`} variant="blue" />
+                    )}
+                  </div>
+                  <div className="bit-ble-card__meta">
+                    <span title={t.bleId}>
+                      <i className="fa-solid fa-fingerprint" aria-hidden="true" />
+                      {t.mac || shortBleId(t.bleId)}
+                    </span>
+                    <span>
+                      <i className="fa-solid fa-truck" aria-hidden="true" />
+                      {tr ? transporteLabel(tr) : "Toda la bitácora"}
+                    </span>
+                  </div>
+                </div>
+                <div className="bit-ble-card__sighting">
+                  <span className="bit-ble-card__when">{formatTime(last?.seenAt)}</span>
+                  <span className={`bit-ble-card__gps ${hasGps ? "is-ready" : ""}`}>
+                    <i className={`fa-solid ${hasGps ? "fa-location-dot" : "fa-location-crosshairs"}`} aria-hidden="true" />
+                    {hasGps ? formatCoords(last.lat, last.lng) : "Sin posición"}
+                  </span>
+                </div>
+                {canEdit && (
+                  <button
+                    type="button"
+                    className="bit-ble-card__unlink"
+                    title="Desvincular"
+                    aria-label={`Desvincular ${t.label}`}
+                    onClick={() => handleUnlink(t.bleId)}
+                  >
+                    <i className="fa-solid fa-link-slash" />
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
+
       <ModalTemplate
         show={showModal}
-        title="Detectar y vincular tag BLE"
+        title={
+          <div className="ble-wizard-title">
+            <span className="ble-wizard-title__icon" aria-hidden="true">
+              <i className="fa-solid fa-broadcast-tower" />
+            </span>
+            <div>
+              <h2>Vincular tag</h2>
+            </div>
+          </div>
+        }
         onClose={closeModal}
         onSubmit={handleLink}
         cancelText="Cancelar"
-        submitText={saving ? "Guardando…" : "Registrar y vincular"}
+        submitText={saving ? "Vinculando…" : "Vincular"}
         submitClass="btn btn-primary"
         cancelClass="btn btn-secondary"
-        submitDisabled={saving}
+        submitDisabled={saving || !linkReady}
         wide
+        className="ble-wizard-modal bit-ble-link-modal"
         formId="bitacora-ble-link-form"
       >
-        <div className="mb-4">
-          <div className="patio-tab-bar">
-            <button
-              type="button"
-              className={`patio-tab-btn ${mode === "detect" ? "active" : ""}`}
-              onClick={() => switchMode("detect")}
-            >
-              <i className="fa fa-bluetooth-b" />
-              Detectar
-            </button>
-            <button
-              type="button"
-              className={`patio-tab-btn ${mode === "existing" ? "active" : ""}`}
-              onClick={() => switchMode("existing")}
-            >
-              <i className="fa fa-link" />
-              Existente
-            </button>
-            <button
-              type="button"
-              className={`patio-tab-btn ${mode === "manual" ? "active" : ""}`}
-              onClick={() => switchMode("manual")}
-            >
-              <i className="fa fa-keyboard" />
-              ID manual
-            </button>
-          </div>
-        </div>
-
-        {(modalError || modalStatus) && (
-          <div className={`mb-3 small ${modalError ? "text-danger" : "text-muted"}`}>
-            {modalError || modalStatus}
-          </div>
-        )}
-
-        {mode === "detect" && (
-          <div className="mb-4">
-            <div className="d-flex flex-wrap gap-2 mb-3">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handlePickDevice}
-                disabled={!support.canRequestDevice}
-                title={
-                  support.canRequestDevice
-                    ? "Abre el selector del sistema"
-                    : "Web Bluetooth no disponible (usa Chrome Android)"
-                }
-              >
-                <i className="fa fa-bluetooth-b me-1" />
-                Detectar tag
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={handleStartLeScan}
-                disabled={!support.canLeScan || scanMode === "le"}
-              >
-                Escanear LE
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline-secondary"
-                onClick={stopScans}
-                disabled={scanMode === "idle"}
-              >
-                Detener
-              </button>
-            </div>
-
-            <div className="d-flex flex-wrap align-items-center gap-2 mb-3">
-              <CellBadge
-                label={
-                  !support.hasApi
-                    ? "Sin Web Bluetooth"
-                    : scanMode === "le"
-                      ? "Escaneando"
-                      : "Listo"
-                }
-                variant={!support.hasApi ? "red" : scanMode === "idle" ? "gray" : "blue"}
+        <div className="bit-ble-link">
+          {(modalError || modalStatus) && (
+            <div className={`bit-ble-toast ${modalError ? "is-error" : "is-info"}`} role="status">
+              <i
+                className={`fa-solid ${modalError ? "fa-circle-exclamation" : "fa-circle-info"}`}
+                aria-hidden="true"
               />
-              <span className="small text-muted">
-                Chrome Android + HTTPS
-                {gps ? ` · GPS ${formatCoords(gps.lat, gps.lng)}` : ""}
-              </span>
+              {modalError || modalStatus}
             </div>
+          )}
 
-            <label className="pselect__label">Dispositivos cercanos</label>
-            <div className="transport-grid mb-4" style={{maxHeight: 200, overflowY: "auto"}}>
-              {nearbyList.length === 0 ? (
-                <div className="small text-muted py-2">Sin dispositivos aún.</div>
-              ) : (
-                nearbyList.map((d) => {
-                  const isSelected = detectedDevice?.bleId === d.bleId;
-                  return (
-                    <div
-                      key={d.bleId}
-                      className={`transportes-checkbox ${isSelected ? "checked" : ""}`}
-                      onClick={() => handleSelectDetected(d)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(ev) => {
-                        if (ev.key === "Enter" || ev.key === " ") {
-                          ev.preventDefault();
-                          handleSelectDetected(d);
-                        }
-                      }}
-                    >
-                      <div
-                        className={`pselect__checkbox ${isSelected ? "pselect__checkbox--checked" : ""}`}
-                      >
-                        {isSelected && <i className="fa fa-check" />}
-                      </div>
-                      <span className="ms-2">
-                        {d.name || "Sin nombre"}
-                        <span className="text-muted small d-block">
-                          <code>{d.bleId}</code>
-                          {d.rssi != null ? ` · ${d.rssi} dBm` : ""}
-                        </span>
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            <TextInput
-              label="ID detectado"
-              value={manualBleId}
-              onChange={(e) => {
-                setManualBleId(e.target.value);
-                setDetectedDevice((prev) =>
-                  prev
-                    ? {...prev, bleId: e.target.value}
-                    : {bleId: e.target.value, name: null, rssi: null},
+          <Select
+            label="Tag"
+            placeholder="Selecciona un tag del inventario"
+            value={selectedBleId}
+            onChange={(v) => {
+              setSelectedBleId(v);
+              const picked = inventoryTags.find((t) => t.bleId === v);
+              if (picked && tagIsUsed(picked)) {
+                setModalError(
+                  `Ese tag ya está en la bitácora ${picked.bitacoraId || picked.bitacora}.`,
                 );
-              }}
-              placeholder="Se llena al detectar / elegir de la lista"
-              className="mb-4"
-            />
-            <TextInput
-              label="Etiqueta *"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="Ej. Tarima 1 / Remolque"
-              className="mb-4"
-            />
-          </div>
-        )}
-
-        {mode === "existing" && (
-          <div className="mb-4">
-            <Select
-              label="Tag del registro (sin bitácora)"
-              placeholder={
-                availableOptions.length
-                  ? "Selecciona un tag…"
-                  : "No hay tags libres — usa Detectar"
+              } else {
+                setModalError("");
               }
-              value={selectedBleId}
-              onChange={(v) => setSelectedBleId(v)}
-              options={availableOptions}
-            />
-          </div>
-        )}
-
-        {mode === "manual" && (
-          <div className="mb-4">
-            <TextInput
-              label="ID del tag *"
-              placeholder="UUID:Major:Minor o ID del navegador"
-              value={manualBleId}
-              onChange={(e) => setManualBleId(e.target.value)}
-              className="mb-4"
-            />
-            <TextInput
-              label="Etiqueta *"
-              placeholder="Ej. Tarima 1 / Remolque"
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              className="mb-4"
-            />
-          </div>
-        )}
-
-        <Select
-          label="Transporte (opcional)"
-          placeholder="Toda la bitácora"
-          value={transporteKey}
-          onChange={(v) => setTransporteKey(v)}
-          options={transporteOptions}
-          clearable
-        />
+            }}
+            options={inventoryOptions}
+            loading={inventoryLoading}
+            emptyText={inventoryLoading ? "Cargando inventario…" : "Sin tags en el inventario"}
+          />
+          <Select
+            label="Transporte"
+            placeholder="Toda la bitácora"
+            value={transporteKey}
+            onChange={(v) => setTransporteKey(v)}
+            options={transporteOptions}
+            clearable
+          />
+        </div>
       </ModalTemplate>
     </div>
   );

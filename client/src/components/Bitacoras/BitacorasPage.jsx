@@ -1033,7 +1033,7 @@ const BitacorasPage = () => {
 
           {/* Table */}
           {roleData?.bitacoras?.read && (
-            <div className="bits-table-shell">
+            <div className="bits-table-shell bitacoras-list-shell">
               <DataTable
                 data={bitacoras}
                 loading={loadingBitacoras}
@@ -1054,8 +1054,8 @@ const BitacorasPage = () => {
                     key: "frec",
                     header: "Frec",
                     width: "8%",
-                    className: "table-cell",
-                    headerClassName: "text-center",
+                    className: "table-cell bitacora-col-frec",
+                    headerClassName: "text-center bitacora-col-frec",
                     sortable: true,
                     sortKey: "frecuencia",
                     render: (row) => (
@@ -1074,8 +1074,9 @@ const BitacorasPage = () => {
                   {
                     key: "bitacora_id",
                     header: "ID",
-                    width: "8%",
-                    className: "table-cell",
+                    width: "164px",
+                    className: "table-cell bitacora-id-col",
+                    headerClassName: "bitacora-id-col",
                     sortable: true,
                     render: (row) => {
                       const alertNames = wialonAlertsById[row._id];
@@ -1116,6 +1117,25 @@ const BitacorasPage = () => {
                               />
                             </Tooltip>
                           )}
+                          {Number(row.bleTagCount) > 0 && (
+                            <Tooltip
+                              text={`Tags vinculados: ${(row.bleTagLabels || []).join(", ")}`}
+                              position="top"
+                            >
+                              <button
+                                type="button"
+                                className="bitacora-ble-tag-badge"
+                                aria-label={`Tags vinculados: ${(row.bleTagLabels || []).join(", ")}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  navigate(`/bitacora/${row._id}`);
+                                }}
+                              >
+                                <i className="fa fa-tag" aria-hidden="true"></i>
+                                {row.bleTagCount > 1 ? <span>{row.bleTagCount}</span> : null}
+                              </button>
+                            </Tooltip>
+                          )}
                           {hasLinkedNotifs && (
                             <Tooltip
                               text={`Notificaciones vinculadas: ${linkedNotifNames.join(", ")}`}
@@ -1148,7 +1168,8 @@ const BitacorasPage = () => {
                     key: "cliente",
                     header: "Cliente",
                     width: "10%",
-                    className: "table-cell",
+                    className: "table-cell bitacora-col-cliente",
+                    headerClassName: "bitacora-col-cliente",
                     sortable: true,
                     render: (row) => <span className="cell-text">{row.cliente}</span>,
                   },
@@ -1156,8 +1177,8 @@ const BitacorasPage = () => {
                     key: "lineas",
                     header: "Líneas de Transporte",
                     width: "12%",
-                    className: "table-cell",
-                    headerClassName: "d-none d-lg-table-cell",
+                    className: "table-cell bitacora-col-lineas",
+                    headerClassName: "d-none d-lg-table-cell bitacora-col-lineas",
                     cellClassName: "d-none d-lg-table-cell",
                     render: (row) => <span className="cell-text">{getUniqueTransportLines(row)}</span>,
                   },
@@ -1165,9 +1186,9 @@ const BitacorasPage = () => {
                     key: "monitoreo",
                     header: "Tipo Monitoreo",
                     width: "12%",
-                    className: "table-cell",
+                    className: "table-cell bitacora-col-tipo",
                     sortable: true,
-                    headerClassName: "d-none d-md-table-cell",
+                    headerClassName: "d-none d-md-table-cell bitacora-col-tipo",
                     cellClassName: "d-none d-md-table-cell",
                     render: (row) => <span className="cell-text">{row.monitoreo ? row.monitoreo.charAt(0).toUpperCase() + row.monitoreo.slice(1) : ""}</span>,
                   },
@@ -1175,9 +1196,9 @@ const BitacorasPage = () => {
                     key: "operador",
                     header: "Usuario",
                     width: "12%",
-                    className: "table-cell",
+                    className: "table-cell bitacora-col-usuario",
                     sortable: true,
-                    headerClassName: "d-none d-lg-table-cell",
+                    headerClassName: "d-none d-lg-table-cell bitacora-col-usuario",
                     cellClassName: "d-none d-lg-table-cell",
                     render: (row) => <span className="cell-text">{row.operador ? row.operador.charAt(0).toUpperCase() + row.operador.slice(1) : ""}</span>,
                   },
@@ -1185,9 +1206,9 @@ const BitacorasPage = () => {
                     key: "createdAt",
                     header: "Fecha Creación",
                     width: "10%",
-                    className: "table-cell",
+                    className: "table-cell bitacora-col-fecha",
                     sortable: true,
-                    headerClassName: "d-none d-md-table-cell",
+                    headerClassName: "d-none d-md-table-cell bitacora-col-fecha",
                     cellClassName: "d-none d-md-table-cell",
                     render: (row) => <span className="cell-text">{new Date(row.createdAt).toLocaleDateString()}</span>,
                   },
@@ -1196,7 +1217,8 @@ const BitacorasPage = () => {
                     header: "Estatus",
                     width: "10%",
                     sortable: true,
-                    className: "table-cell",
+                    className: "table-cell bitacora-col-estatus",
+                    headerClassName: "bitacora-col-estatus",
                     render: (row) => (
                       <div style={{display: "flex", justifyContent: "flex-start", alignItems: "center", gap: "0.375rem"}}>
                         <CellBadge
@@ -1221,8 +1243,8 @@ const BitacorasPage = () => {
                     key: "estatusDoc",
                     header: "Documentación",
                     width: "12%",
-                    className: "table-cell",
-                    headerClassName: "d-none d-lg-table-cell",
+                    className: "table-cell bitacora-col-docs",
+                    headerClassName: "d-none d-lg-table-cell bitacora-col-docs",
                     cellClassName: "d-none d-lg-table-cell",
                     render: (row) => <span className="cell-text">{getRecorrido(row)}</span>,
                   },
@@ -1230,8 +1252,8 @@ const BitacorasPage = () => {
                     key: "acciones",
                     header: "Acciones",
                     width: "8%",
-                    className: "table-cell table-cell-actions text-end",
-                    headerClassName: "text-end",
+                    className: "table-cell table-cell-actions text-end bitacora-col-acciones",
+                    headerClassName: "text-end bitacora-col-acciones",
                     render: (row) => (
                       <div className="d-flex justify-content-end gap-2">
                         <Tooltip text="Descargar PDF" position="left">
