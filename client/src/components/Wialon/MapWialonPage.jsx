@@ -2,6 +2,7 @@ import {useState, useEffect} from "react";
 import Sidebar from "../Sidebar";
 import PageHeader from "../PageHeader";
 import {useAuth} from "../../context/AuthContext";
+import {useBlePresence} from "../../context/BlePresenceProvider";
 import {useSidebar} from "../../context/SidebarContext";
 import {useNavigate} from "react-router-dom";
 import MapWialonPanel from "./MapWialonPanel";
@@ -21,8 +22,8 @@ const toBleMarkers = (tags, clients) => {
     .filter((tag) => enabled.has(normCliente(tag.cliente)))
     .map((tag) => {
       const last = tag.lastSighting || {};
-      const lat = last.lat ?? tag.lat ?? null;
-      const lng = last.lng ?? tag.lng ?? null;
+      const lat = last.lat ?? tag.lastLat ?? tag.lat ?? null;
+      const lng = last.lng ?? tag.lastLng ?? tag.lng ?? null;
       return {
         bleId: tag.bleId,
         label: tag.label || tag.name || tag.bleId,
@@ -36,25 +37,17 @@ const toBleMarkers = (tags, clients) => {
         transporteInternalId: tag.transporteInternalId || null,
         lat,
         lng,
-        seenAt: last.seenAt || tag.seenAt || null,
-        accuracy: last.accuracy ?? null,
+        seenAt: last.seenAt || tag.lastSeenAt || tag.seenAt || null,
+        accuracy: last.accuracy ?? tag.lastAccuracy ?? null,
         rssi: last.rssi ?? null,
       };
     })
     .filter((tag) => tag.lat != null && tag.lng != null);
 };
 
-const pollMsForClients = (clients) => {
-  const intervals = (clients || [])
-    .filter((client) => client?.ble?.enabled)
-    .map((client) => Number(client?.ble?.posicionIntervaloSeg))
-    .filter((value) => Number.isFinite(value) && value >= 5);
-  const seconds = intervals.length ? Math.min(...intervals) : 30;
-  return Math.round(seconds) * 1000;
-};
-
 const MapWialonPage = () => {
   const {user, verifyToken, setUser} = useAuth();
+  const blePresence = useBlePresence();
   const {isSidebarCollapsed, setIsMobileSidebarOpen} = useSidebar();
   const navigate = useNavigate();
   const baseUrl = import.meta.env.VITE_BASE_URL;
@@ -98,12 +91,11 @@ const MapWialonPage = () => {
         setClients(clientRows);
         setUnitClientes(unitClienteData.byUnitId || {});
         setBleMarkers(toBleMarkers(tags, clientRows));
-        const nextMs = pollMsForClients(clientRows);
         if (timer) clearInterval(timer);
         if (cancelled) return;
         timer = setInterval(() => {
           void loadTagsOnly(role);
-        }, nextMs);
+        }, 5000);
       } catch {
         if (!cancelled) setBleMarkers([]);
       }
@@ -129,7 +121,7 @@ const MapWialonPage = () => {
       cancelled = true;
       if (timer) clearInterval(timer);
     };
-  }, [user, baseUrl, navigate]);
+  }, [user, baseUrl, navigate, blePresence.lastSightingAt]);
 
   return (
     <section id="mapWialonPage" className="settings-page">

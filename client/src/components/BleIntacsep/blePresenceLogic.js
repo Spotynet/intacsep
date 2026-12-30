@@ -4,7 +4,7 @@
  */
 
 import {resolveLinkedBleId} from "./bleScan.js";
-import {advertisementMatchesMac, macId, macSuffixId} from "./bleMac.js";
+import {advertisementMatchesMac, formatMacAddress, macId, macSuffixId} from "./bleMac.js";
 
 export const SESSION_OPT_OUT_KEY = "intacsep:bleSessionPresenceOptOut";
 export const DEFAULT_POSICION_INTERVALO_SEG = 30;
@@ -35,14 +35,45 @@ export const selectTrackableTags = (tags = []) =>
     (t) => t && t.active !== false && t.bleId && (t.bitacora || t.bitacoraId),
   );
 
+/** Printed MAC stored on the tag, or the MAC encoded in a mac: registry id. */
+export const macForTag = (tag) => formatMacAddress(tag?.mac) || formatMacAddress(tag?.bleId);
+
+export const findRegisteredTag = (wanted, tags = []) => {
+  const value = String(wanted || "").trim();
+  if (!value) return null;
+  const list = (Array.isArray(tags) ? tags : []).filter((tag) => tag && tag.active !== false && tag.bleId);
+  const byId = list.find((tag) => String(tag.bleId) === value);
+  if (byId) return byId;
+  const mac = formatMacAddress(value);
+  if (!mac) return null;
+  return list.find((tag) => macForTag(tag) === mac) || null;
+};
+
 export const registeredTagIds = (tag) => {
   const ids = [];
   if (tag?.bleId) ids.push(String(tag.bleId));
-  const fullMac = macId(tag?.mac);
-  const suffix = macSuffixId(tag?.mac);
+  const mac = macForTag(tag);
+  const fullMac = macId(mac);
+  const suffix = macSuffixId(mac);
   if (fullMac) ids.push(fullMac);
   if (suffix) ids.push(suffix);
+  for (const radioId of tag?.radioIds || []) {
+    if (radioId) ids.push(String(radioId));
+  }
   return ids;
+};
+
+/** Stable advertisement identities worth remembering for later LE matches. */
+export const radioIdsFromDevice = (device) => {
+  const ids = [];
+  const ibeaconId =
+    device?.ibeacon?.uuid != null && device.ibeacon.major != null && device.ibeacon.minor != null
+      ? `${device.ibeacon.uuid}:${device.ibeacon.major}:${device.ibeacon.minor}`
+      : null;
+  if (ibeaconId) ids.push(ibeaconId);
+  if (device?.bleId && !String(device.bleId).startsWith("name:")) ids.push(String(device.bleId));
+  if (device?.deviceId) ids.push(String(device.deviceId));
+  return [...new Set(ids.filter(Boolean))];
 };
 
 export const buildLinkedIdSet = (tags = []) =>
@@ -58,11 +89,12 @@ export const matchDeviceToRegisteredTag = (device, tags = []) => {
     const byRadio = active.find((t) => String(t.bleId) === String(matchedId));
     if (byRadio) return byRadio;
     const byMac = active.find(
-      (t) => registeredTagIds(t).includes(matchedId) || advertisementMatchesMac(device, t.mac),
+      (t) => registeredTagIds(t).includes(matchedId) || advertisementMatchesMac(device, macForTag(t)),
     );
     if (byMac) return byMac;
   }
-  return active.find((t) => t.mac && advertisementMatchesMac(device, t.mac)) || null;
+  // Same MAC hints first registration uses: full MAC, HoneyComm name suffix, or MAC-derived major/minor.
+  return active.find((t) => advertisementMatchesMac(device, macForTag(t))) || null;
 };
 
 export const throttleMsForTag = (tag, appIntervalSeg = DEFAULT_POSICION_INTERVALO_SEG) => {

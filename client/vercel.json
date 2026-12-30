@@ -1,3 +1,13 @@
 {
-  "rewrites": [{"source": "/(.*)", "destination": "/index.html"}]
+  "rewrites": [{"source": "/((?!android/).*)", "destination": "/index.html"}],
+  "headers": [
+    {
+      "source": "/android/(.*).apk",
+      "headers": [
+        {"key": "Content-Type", "value": "application/vnd.android.package-archive"},
+        {"key": "Content-Disposition", "value": "attachment; filename=\"intacsep-ble-reader.apk\""},
+        {"key": "X-Content-Type-Options", "value": "nosniff"}
+      ]
+    }
+  ]
 }

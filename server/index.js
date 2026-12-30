@@ -41,6 +41,15 @@ import PatioExitEvent from "./models/PatioExitEvent.js";
 import PatioAnomaly from "./models/PatioAnomaly.js";
 import BleTag from "./models/BleTag.js";
 import BleSighting from "./models/BleSighting.js";
+import BleLocateRequest from "./models/BleLocateRequest.js";
+import BleScanner from "./models/BleScanner.js";
+import BleScannerDevice from "./models/BleScannerDevice.js";
+import { ensureSharedBleScanner } from "./lib/ensureSharedBleScanner.js";
+import {
+  isBleScannerDeviceActive,
+  normalizeScannerDeviceId,
+  recordBleScannerDevice,
+} from "./lib/recordBleScannerDevice.js";
 import wialonIntegrationService from "./services/wialonIntegrationService.js";
 import telemetryService from "./services/telemetryService.js";
 import {
@@ -251,6 +260,7 @@ const dropUnitIdsByNotif = (notificaciones) => {
 };
 
 dotenv.config();
+dotenv.config({ path: ".env.ble-scanner" });
 
 const transporter = nodemailer.createTransport({
   service: "gmail",
@@ -334,6 +344,7 @@ app.use((req, res, next) => {
     req.path === "/request-reset-password" ||
     req.path === "/reset-password" ||
     req.path.startsWith("/inbound/") ||
+    req.path.startsWith("/ble-scanner/") ||
     req.path.startsWith("/wialon/") ||
     (req.method === "GET" && req.path == "/")
   ) {
@@ -374,6 +385,14 @@ const connectMongo = () => {
 };
 mongoose.connection.on("error", (err) => {
   console.error("MongoDB error:", err.message);
+});
+mongoose.connection.on("connected", () => {
+  ensureSharedBleScanner().catch((err) => {
+    console.error("Shared BLE scanner upsert failed:", err.message);
+  });
+  backfillTagLocations().catch((err) => {
+    console.error("BLE tag location backfill failed:", err.message);
+  });
 });
 connectMongo();
 
@@ -10191,6 +10210,45 @@ app.delete("/remolque-visitas/:id", async (req, res) => {
 
 // ── BLE tags (registry) + sightings (presence reports) ───────────────────────
 
+const rememberTagLocation = async (tag, sighting) => {
+  if (!tag?._id || sighting?.lat == null || sighting?.lng == null) return;
+  const seenAtRaw = sighting.seenAt ? new Date(sighting.seenAt) : new Date();
+  const seenAt = Number.isNaN(seenAtRaw.getTime()) ? new Date() : seenAtRaw;
+  await BleTag.updateOne(
+    { _id: tag._id },
+    {
+      $set: {
+        lastLat: sighting.lat,
+        lastLng: sighting.lng,
+        lastAccuracy: sighting.accuracy ?? null,
+        lastSeenAt: seenAt,
+        lastSource: sighting.source || null,
+      },
+    },
+  );
+};
+
+const backfillTagLocations = async () => {
+  const tags = await BleTag.find({
+    $or: [
+      { lastLat: null },
+      { lastLat: { $exists: false } },
+      { lastLng: null },
+      { lastLng: { $exists: false } },
+    ],
+  }).select("_id bleId");
+  for (const tag of tags) {
+    const last = await BleSighting.findOne({
+      bleId: tag.bleId,
+      lat: { $ne: null },
+      lng: { $ne: null },
+    })
+      .sort({ seenAt: -1 })
+      .select("lat lng accuracy seenAt source");
+    if (last) await rememberTagLocation(tag, last);
+  }
+};
+
 const attachLastSightings = async (tags) => {
   if (!tags?.length) return [];
   const bleIds = tags.map((t) => t.bleId);
@@ -10213,19 +10271,32 @@ const attachLastSightings = async (tags) => {
   return tags.map((t) => {
     const plain = typeof t.toObject === "function" ? t.toObject() : { ...t };
     const last = byId[plain.bleId];
-    return {
-      ...plain,
-      lastSighting: last
-        ? {
-            seenAt: last.seenAt,
-            rssi: last.rssi,
-            lat: last.lat,
-            lng: last.lng,
-            accuracy: last.accuracy,
-            source: last.source,
-          }
-        : null,
-    };
+    const tagHasPos = plain.lastLat != null && plain.lastLng != null;
+    const sightingHasPos = last?.lat != null && last?.lng != null;
+    const tagTime = plain.lastSeenAt ? new Date(plain.lastSeenAt).getTime() : 0;
+    const sightingTime = last?.seenAt ? new Date(last.seenAt).getTime() : 0;
+    const preferTag = tagHasPos && (!sightingHasPos || tagTime >= sightingTime);
+    let lastSighting = null;
+    if (preferTag) {
+      lastSighting = {
+        seenAt: plain.lastSeenAt || last?.seenAt || null,
+        rssi: last?.rssi ?? null,
+        lat: plain.lastLat,
+        lng: plain.lastLng,
+        accuracy: plain.lastAccuracy ?? last?.accuracy ?? null,
+        source: plain.lastSource || last?.source || null,
+      };
+    } else if (last) {
+      lastSighting = {
+        seenAt: last.seenAt,
+        rssi: last.rssi,
+        lat: last.lat,
+        lng: last.lng,
+        accuracy: last.accuracy,
+        source: last.source,
+      };
+    }
+    return { ...plain, lastSighting };
   });
 };
 
@@ -10639,6 +10710,43 @@ app.post("/bitacoras/:id/ble-tags", async (req, res) => {
   }
 });
 
+/** Remember radio identities seen for a MAC-registered tag so later LE scans can match it. */
+app.post("/ble-tags/:bleId/radio", async (req, res) => {
+  try {
+    const bleId = decodeURIComponent(req.params.bleId);
+    const incoming = Array.isArray(req.body?.radioIds) ? req.body.radioIds : [];
+    const radioIds = [...new Set(
+      incoming
+        .map((id) => String(id || "").trim())
+        .filter((id) => id && id.length <= 120 && !id.startsWith("name:")),
+    )].slice(0, 8);
+    if (!radioIds.length) return res.status(400).json({ error: "radioIds is required" });
+
+    const tag = await BleTag.findOne({ bleId, active: true });
+    if (!tag) return res.status(404).json({ error: "Tag not found" });
+
+    const conflict = await BleTag.findOne({
+      bleId: { $ne: bleId },
+      active: true,
+      radioIds: { $in: radioIds },
+    }).select("bleId label");
+    if (conflict) {
+      return res.status(409).json({
+        error: `Esa señal Bluetooth ya está asociada a «${conflict.label || conflict.bleId}»`,
+      });
+    }
+
+    const next = [...new Set([...(tag.radioIds || []), ...radioIds])].slice(0, 12);
+    tag.radioIds = next;
+    if (!tag.name && req.body?.name) tag.name = String(req.body.name).trim().slice(0, 80);
+    await tag.save();
+    res.json({ bleId: tag.bleId, radioIds: tag.radioIds, name: tag.name || null });
+  } catch (err) {
+    console.error("Error saving ble-tag radio ids:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 /** Unlink tag from bitácora (keeps tag in global registry). */
 app.delete("/bitacoras/:id/ble-tags/:bleId", async (req, res) => {
   try {
@@ -10860,6 +10968,121 @@ const maybeCreateBleBitacoraEvent = async ({
   return { created: true, reason: "ok" };
 };
 
+const BLE_LOCATE_REQUEST_MS = 25000;
+
+const expireBleLocateRequests = async () => {
+  await BleLocateRequest.updateMany(
+    { status: "pending", expiresAt: { $lte: new Date() } },
+    { $set: { status: "expired" } },
+  );
+};
+
+const fulfillBleLocateRequests = async (sighting, reportedBy) => {
+  if (!sighting?.bleId) return;
+  await expireBleLocateRequests();
+  const tag = await findActiveBleTagByIdentity(sighting.bleId);
+  const ids = [...new Set([String(sighting.bleId), tag?.bleId].filter(Boolean))];
+  await BleLocateRequest.updateMany(
+    {
+      bleId: { $in: ids },
+      status: "pending",
+    },
+    {
+      $set: {
+        status: "fulfilled",
+        fulfilledAt: new Date(),
+        fulfilledBy: reportedBy || null,
+        lat: sighting.lat ?? null,
+        lng: sighting.lng ?? null,
+        seenAt: sighting.seenAt || new Date(),
+      },
+    },
+  );
+};
+
+const findActiveBleTagByIdentity = async (rawId, rawMac = null) => {
+  const value = String(rawId || "").trim();
+  if (value) {
+    const byId = await BleTag.findOne({ bleId: value, active: true });
+    if (byId) return byId;
+  }
+  const mac =
+    normalizeBleMac(rawMac) ||
+    normalizeBleMac(value) ||
+    normalizeBleMac(String(value).replace(/^mac:/i, ""));
+  if (!mac) return null;
+  const hex = mac.replace(/:/g, "");
+  return BleTag.findOne({
+    active: true,
+    $or: [{ mac }, { bleId: `mac:${hex}` }, { bleId: mac }, { bleId: hex }],
+  });
+};
+
+app.post("/ble-locate-requests", async (req, res) => {
+  try {
+    const bleId = String(req.body?.bleId || "").trim();
+    const mac = String(req.body?.mac || "").trim();
+    if (!bleId && !mac) return res.status(400).json({ error: "bleId is required" });
+    const tag = await findActiveBleTagByIdentity(bleId, mac);
+    if (!tag) return res.status(404).json({ error: "Tag not found" });
+
+    await expireBleLocateRequests();
+    const existing = await BleLocateRequest.findOne({
+      bleId: tag.bleId,
+      status: "pending",
+      expiresAt: { $gt: new Date() },
+    }).sort({ createdAt: -1 });
+    if (existing) {
+      existing.expiresAt = new Date(Date.now() + BLE_LOCATE_REQUEST_MS);
+      await existing.save();
+      return res.status(200).json(existing);
+    }
+
+    const requestedBy =
+      req.session?.user?.email ||
+      req.session?.user?.username ||
+      null;
+    const request = await BleLocateRequest.create({
+      bleId: tag.bleId,
+      label: tag.label || null,
+      requestedBy,
+      status: "pending",
+      expiresAt: new Date(Date.now() + BLE_LOCATE_REQUEST_MS),
+    });
+    res.status(201).json(request);
+  } catch (err) {
+    console.error("Error creating ble locate request:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/ble-locate-requests", async (req, res) => {
+  try {
+    await expireBleLocateRequests();
+    const pendingOnly = String(req.query.pending || "") === "1";
+    const query = pendingOnly
+      ? { status: "pending", expiresAt: { $gt: new Date() } }
+      : {};
+    const requests = await BleLocateRequest.find(query).sort({ createdAt: -1 }).limit(50);
+    res.json(requests);
+  } catch (err) {
+    console.error("Error fetching ble locate requests:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/ble-locate-requests/:id", async (req, res) => {
+  try {
+    await expireBleLocateRequests();
+    const request = await BleLocateRequest.findById(req.params.id);
+    if (!request) return res.status(404).json({ error: "Locate request not found" });
+    res.json(request);
+  } catch (err) {
+    console.error("Error fetching ble locate request:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post("/ble-sightings", async (req, res) => {
   try {
     const bleId = String(req.body.bleId || "").trim();
@@ -10874,7 +11097,7 @@ app.post("/ble-sightings", async (req, res) => {
 
     const seenAt = req.body.seenAt ? new Date(req.body.seenAt) : new Date();
     const sourceRaw = String(req.body.source || "phone").trim();
-    const allowed = ["phone", "requestDevice", "leScan", "mock", "gateway", "unknown"];
+    const allowed = ["phone", "requestDevice", "leScan", "automate", "android", "mock", "gateway", "unknown"];
     const source = allowed.includes(sourceRaw) ? sourceRaw : "unknown";
 
     const sighting = await BleSighting.create({
@@ -10889,6 +11112,7 @@ app.post("/ble-sightings", async (req, res) => {
       source,
       reportedBy,
     });
+    await rememberTagLocation(tag, sighting);
 
     let eventResult = { created: false, reason: "not_requested" };
     try {
@@ -10905,6 +11129,11 @@ app.post("/ble-sightings", async (req, res) => {
     }
 
     const payload = typeof sighting.toObject === "function" ? sighting.toObject() : sighting;
+    try {
+      await fulfillBleLocateRequests(payload, reportedBy);
+    } catch (fulfillErr) {
+      console.error("BLE locate request fulfill failed:", fulfillErr);
+    }
     res.status(201).json({
       ...payload,
       bleEventCreated: !!eventResult.created,
@@ -10928,6 +11157,638 @@ app.delete("/ble-sightings", async (req, res) => {
     res.json({ message: "Sightings cleared", deletedCount: result.deletedCount });
   } catch (err) {
     console.error("Error clearing ble-sightings:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── BLE scanners (native Android reader / gateway ingest) ────────────────────
+//
+// The Intacsep Android reader scans BLE about every 60s without Chrome. Phones
+// POST what they hear to /ble-scanner/:key with Bearer <token>, and Intacsep
+// resolves each advertisement to a registered tag and writes a BleSighting.
+
+/** Minimum gap between scanner sightings of the same tag. */
+const BLE_SCANNER_THROTTLE_MS = 60_000;
+
+const requireBleAdmin = (req, res) => {
+  const role = req.session?.user?.role;
+  if (!role) {
+    res.status(401).json({ error: "No autenticado" });
+    return false;
+  }
+  return true;
+};
+
+const sanitizeScanner = (doc) => {
+  if (!doc) return null;
+  const obj = typeof doc.toObject === "function" ? doc.toObject() : { ...doc };
+  delete obj.tokenHash;
+  return obj;
+};
+
+/** Public API origin. nginx terminates TLS and proxies HTTP to Node, so
+ * req.protocol is "http" unless we honor X-Forwarded-Proto. A public ingest
+ * URL must be https. */
+const publicApiBase = (req) => {
+  if (process.env.INBOUND_BASE_URL) {
+    return process.env.INBOUND_BASE_URL.replace(/\/+$/, "");
+  }
+  const host = String(req.get("host") || "").trim();
+  const forwarded = String(req.headers["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
+  const proto = local ? (forwarded || req.protocol || "http") : "https";
+  return `${proto}://${host}`;
+};
+
+const normalizeScannerIngestUrl = (value) => {
+  const text = String(value || "").trim();
+  try {
+    const url = new URL(text);
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(url.hostname);
+    if (!local && url.protocol === "http:") url.protocol = "https:";
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return text;
+  }
+};
+
+const buildScannerIngestUrl = (req, scannerKey) => {
+  if (!scannerKey) return null;
+  return `${publicApiBase(req)}/ble-scanner/${scannerKey}`;
+};
+
+/** List registered BLE scanners (admin). */
+app.get("/ble-scanners", async (req, res) => {
+  try {
+    if (!requireBleAdmin(req, res)) return;
+    const scanners = await BleScanner.find({})
+      .sort({ updatedAt: -1 })
+      .select("-tokenHash")
+      .lean();
+    res.json(scanners.map((s) => ({
+      ...s,
+      ingestUrl: buildScannerIngestUrl(req, s.scannerKey),
+    })));
+  } catch (err) {
+    console.error("Error listing ble-scanners:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const backfillScannerDevicesFromHistory = async () => {
+  const scanners = await BleScanner.find({ "lastReport.deviceId": { $nin: [null, ""] } })
+    .select("_id lastReport lastSeenAt lastLat lastLng lastAccuracy lastIp")
+    .lean();
+  for (const scanner of scanners) {
+    const deviceId = normalizeScannerDeviceId(scanner.lastReport?.deviceId);
+    const existing = await BleScannerDevice.findOne({ deviceId }).select("_id").lean();
+    if (existing) continue;
+    await BleScannerDevice.create({
+      deviceId,
+      scanner: scanner._id,
+      lastSeenAt: scanner.lastReport?.at || scanner.lastSeenAt || null,
+      lastLat: scanner.lastReport?.lat ?? scanner.lastLat ?? null,
+      lastLng: scanner.lastReport?.lng ?? scanner.lastLng ?? null,
+      lastAccuracy: scanner.lastReport?.accuracy ?? scanner.lastAccuracy ?? null,
+      lastIp: scanner.lastIp || null,
+      totalReports: 1,
+      totalSightings: scanner.lastReport?.saved || 0,
+      lastReport: scanner.lastReport,
+    });
+  }
+
+  const reporters = await BleSighting.aggregate([
+    {
+      $match: {
+        source: { $in: ["android", "automate"] },
+        reportedBy: { $type: "string", $nin: [null, ""] },
+      },
+    },
+    { $sort: { seenAt: -1 } },
+    {
+      $group: {
+        _id: "$reportedBy",
+        lastSeenAt: { $first: "$seenAt" },
+        lastLat: { $first: "$lat" },
+        lastLng: { $first: "$lng" },
+        lastAccuracy: { $first: "$accuracy" },
+        scanner: { $first: "$scanner" },
+        totalSightings: { $sum: 1 },
+      },
+    },
+  ]);
+  for (const reporter of reporters) {
+    const deviceId = normalizeScannerDeviceId(reporter._id);
+    const existing = await BleScannerDevice.findOne({ deviceId }).select("_id").lean();
+    if (existing) continue;
+    await BleScannerDevice.create({
+      deviceId,
+      scanner: reporter.scanner || null,
+      lastSeenAt: reporter.lastSeenAt || null,
+      lastLat: reporter.lastLat ?? null,
+      lastLng: reporter.lastLng ?? null,
+      lastAccuracy: reporter.lastAccuracy ?? null,
+      totalReports: reporter.totalSightings || 0,
+      totalSightings: reporter.totalSightings || 0,
+      lastReport: null,
+    });
+  }
+};
+
+const loadSavedTagsForDevice = async (deviceId) => {
+  const sightings = await BleSighting.find({
+    source: { $in: ["android", "automate"] },
+    reportedBy: deviceId,
+  })
+    .sort({ seenAt: -1 })
+    .limit(12)
+    .lean();
+  const tagIds = [...new Set(sightings.map((row) => String(row.bleTag || "")).filter(Boolean))];
+  const tags = tagIds.length
+    ? await BleTag.find({ _id: { $in: tagIds } }).select("bleId mac label").lean()
+    : [];
+  const tagById = new Map(tags.map((tag) => [String(tag._id), tag]));
+  return sightings.map((sighting) => {
+    const tag = tagById.get(String(sighting.bleTag || ""));
+    return {
+      bleId: sighting.bleId,
+      label: sighting.label || tag?.label || null,
+      mac: tag?.mac || null,
+      rssi: sighting.rssi,
+      lat: sighting.lat,
+      lng: sighting.lng,
+      seenAt: sighting.seenAt,
+    };
+  });
+};
+
+/** List Android reader phones, latest log, and tags each device saved. */
+app.get("/ble-scanner-devices", async (req, res) => {
+  try {
+    if (!requireBleAdmin(req, res)) return;
+    await backfillScannerDevicesFromHistory();
+    const devices = await BleScannerDevice.find({})
+      .sort({ lastSeenAt: -1, updatedAt: -1 })
+      .lean();
+    const now = Date.now();
+    const payload = [];
+    for (const device of devices) {
+      payload.push({
+        ...device,
+        active: isBleScannerDeviceActive(device.lastSeenAt, now),
+        savedTags: await loadSavedTagsForDevice(device.deviceId),
+      });
+    }
+    res.json({
+      activeWindowMs: 3 * 60 * 1000,
+      devices: payload,
+    });
+  } catch (err) {
+    console.error("Error listing ble-scanner-devices:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Create a new BLE scanner credential. Returns the plain token once. */
+app.post("/ble-scanners", async (req, res) => {
+  try {
+    if (!requireBleAdmin(req, res)) return;
+    const name = String(req.body?.name || "").trim();
+    if (!name) return res.status(400).json({ error: "name is required" });
+    const operator = req.body?.operator ? String(req.body.operator).trim() : null;
+
+    const scannerKey = crypto.randomBytes(8).toString("hex");
+    const token = crypto.randomBytes(24).toString("hex");
+    const tokenHash = await bcrypt.hash(token, 10);
+
+    const createdBy =
+      req.session?.user?.email || req.session?.user?.username || null;
+    const scanner = await BleScanner.create({
+      name,
+      operator,
+      scannerKey,
+      tokenHash,
+      active: true,
+      createdBy,
+    });
+
+    const obj = sanitizeScanner(scanner);
+    res.status(201).json({
+      ...obj,
+      token, // plain token, only returned at creation time
+      ingestUrl: buildScannerIngestUrl(req, scannerKey),
+    });
+  } catch (err) {
+    console.error("Error creating ble-scanner:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Activate / deactivate a BLE scanner (does not rotate its token). */
+app.patch("/ble-scanners/:id", async (req, res) => {
+  try {
+    if (!requireBleAdmin(req, res)) return;
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid scanner id" });
+    }
+    const update = {};
+    if (Object.prototype.hasOwnProperty.call(req.body, "active")) {
+      update.active = !!req.body.active;
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, "name")) {
+      const name = String(req.body.name || "").trim();
+      if (!name) return res.status(400).json({ error: "name cannot be empty" });
+      update.name = name;
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, "operator")) {
+      update.operator = req.body.operator ? String(req.body.operator).trim() : null;
+    }
+    const updated = await BleScanner.findByIdAndUpdate(id, update, { new: true });
+    if (!updated) return res.status(404).json({ error: "Scanner not found" });
+    const obj = sanitizeScanner(updated);
+    res.json({ ...obj, ingestUrl: buildScannerIngestUrl(req, updated.scannerKey) });
+  } catch (err) {
+    console.error("Error updating ble-scanner:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** Delete a BLE scanner (the token becomes unusable immediately). */
+app.delete("/ble-scanners/:id", async (req, res) => {
+  try {
+    if (!requireBleAdmin(req, res)) return;
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ error: "Invalid scanner id" });
+    }
+    const deleted = await BleScanner.findByIdAndDelete(id);
+    if (!deleted) return res.status(404).json({ error: "Scanner not found" });
+    res.json({ message: "Scanner deleted" });
+  } catch (err) {
+    console.error("Error deleting ble-scanner:", err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * Normalize one advertisement reported by the Android reader / gateway into the same
+ * shape the Chrome Web Bluetooth flow produces: a MAC (when known) and an
+ * iBeacon tuple (UUID + Major + Minor). Accepts several field aliases because
+ * each third-party scanner app labels them differently.
+ */
+const normalizeScannerAdvertisement = (raw) => {
+  if (!raw || typeof raw !== "object") return null;
+  const macInput =
+    raw.mac ||
+    raw.address ||
+    raw.btAddress ||
+    raw.deviceAddress ||
+    raw.device_mac ||
+    null;
+  const mac = normalizeBleMac(macInput);
+
+  const uuid = raw.uuid || raw.proximityUuid || raw.ibeacon_uuid || raw.ib_uuid || null;
+  const toInt = (v) => {
+    if (v == null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n) : null;
+  };
+  const major = toInt(raw.major ?? raw.ibeacon_major ?? raw.ib_major);
+  const minor = toInt(raw.minor ?? raw.ibeacon_minor ?? raw.ib_minor);
+
+  const ibeaconId =
+    uuid && major != null && minor != null
+      ? `${String(uuid).toUpperCase()}:${major}:${minor}`
+      : null;
+
+  return {
+    bleIdHint: raw.bleId ? String(raw.bleId).trim() : null,
+    mac,
+    name: raw.name ? String(raw.name).trim() : null,
+    ibeaconId,
+    rssi: bleToNum(raw.rssi),
+    seenAt: raw.seenAt || raw.timestamp || null,
+  };
+};
+
+const HONEYCOMM_BEACON_UUID = "FDA50693-A4E2-4FB1-AFCF-C6EB07647825";
+
+/** HoneyComm H1 default: Major/Minor are the last 4 MAC bytes. */
+const macDerivedMajorMinor = (mac) => {
+  const hex = String(mac || "").toUpperCase().replace(/[^0-9A-F]/g, "");
+  if (hex.length !== 12) return null;
+  return {
+    major: parseInt(hex.slice(4, 8), 16),
+    minor: parseInt(hex.slice(8, 12), 16),
+  };
+};
+
+const honeyCommNameSuffix = (name) => {
+  const text = String(name || "").trim().toUpperCase();
+  const match = text.match(/(?:KTBB|K)([0-9A-F]{6})\b/);
+  return match ? match[1] : null;
+};
+
+const findTagByHoneyName = async (name) => {
+  const suffix = honeyCommNameSuffix(name);
+  if (!suffix) return null;
+  const tags = await BleTag.find({ active: true, mac: { $nin: [null, ""] } })
+    .select("mac")
+    .limit(500)
+    .lean();
+  const match = tags.find((tag) => String(tag.mac || "").toUpperCase().replace(/[^0-9A-F]/g, "").endsWith(suffix));
+  return match ? BleTag.findById(match._id) : null;
+};
+
+const findTagByHoneyDerivedBeacon = async (ibeaconId) => {
+  const parts = String(ibeaconId || "").split(":");
+  if (parts.length < 3) return null;
+  const minor = Number(parts.pop());
+  const major = Number(parts.pop());
+  const uuid = parts.join(":").toUpperCase();
+  if (uuid !== HONEYCOMM_BEACON_UUID || !Number.isFinite(major) || !Number.isFinite(minor)) {
+    return null;
+  }
+  const tags = await BleTag.find({ active: true, mac: { $nin: [null, ""] } })
+    .select("mac bleId label active")
+    .limit(500)
+    .lean();
+  const match = tags.find((tag) => {
+    const derived = macDerivedMajorMinor(tag.mac);
+    return derived && derived.major === major && derived.minor === minor;
+  });
+  return match ? BleTag.findById(match._id) : null;
+};
+
+/**
+ * Find the registered BLE tag matching a scanner advertisement, searching in
+ * order by: explicit bleId, printed MAC, HoneyComm name, radioIds, then the
+ * factory iBeacon tuple derived from the printed MAC.
+ */
+const findActiveBleTagForScan = async ({ bleIdHint, mac, ibeaconId, name }) => {
+  if (bleIdHint) {
+    const byHint = await BleTag.findOne({ bleId: bleIdHint, active: true });
+    if (byHint) return byHint;
+  }
+  if (mac) {
+    const hex = mac.replace(/:/g, "");
+    const byMac = await BleTag.findOne({
+      active: true,
+      $or: [
+        { mac },
+        { bleId: `mac:${hex}` },
+        { bleId: mac },
+        { bleId: hex },
+        { radioIds: mac },
+        { radioIds: `mac:${hex}` },
+      ],
+    });
+    if (byMac) return byMac;
+  }
+  if (name) {
+    const byName = await findTagByHoneyName(name);
+    if (byName) return byName;
+  }
+  if (ibeaconId) {
+    const byIb = await BleTag.findOne({
+      active: true,
+      $or: [{ bleId: ibeaconId }, { radioIds: ibeaconId }],
+    });
+    if (byIb) return byIb;
+    const byDerived = await findTagByHoneyDerivedBeacon(ibeaconId);
+    if (byDerived) return byDerived;
+  }
+  return null;
+};
+
+const clipReportText = (value, max = 80) => {
+  const text = String(value || "").trim();
+  if (!text) return null;
+  return text.length > max ? text.slice(0, max) : text;
+};
+
+const summarizeScannerReport = ({ body, raw, lat, lng, accuracy, results, skipped }) => {
+  const devices = (Array.isArray(raw) ? raw : []).slice(0, 8).map((entry) => ({
+    mac: clipReportText(entry?.mac || entry?.address, 32),
+    name: clipReportText(entry?.name, 40),
+    uuid: clipReportText(entry?.uuid, 40),
+    major: Number.isFinite(Number(entry?.major)) ? Number(entry.major) : null,
+    minor: Number.isFinite(Number(entry?.minor)) ? Number(entry.minor) : null,
+    rssi: bleToNum(entry?.rssi),
+  }));
+  const heard = Number.isFinite(Number(body?.heard))
+    ? Number(body.heard)
+    : devices.length;
+  let rawLog = null;
+  if (body?.raw != null) {
+    try {
+      const encoded = JSON.stringify(body.raw);
+      rawLog = encoded.length > 200000 ? `${encoded.slice(0, 200000)}…` : JSON.parse(encoded);
+    } catch {
+      rawLog = clipReportText(body.raw, 200000);
+    }
+  }
+  return {
+    at: new Date(),
+    lat,
+    lng,
+    accuracy,
+    deviceId: clipReportText(body?.deviceId, 80),
+    heard,
+    saved: results.length,
+    unknown: skipped.unknown,
+    invalid: skipped.invalid,
+    throttled: skipped.throttled,
+    devices,
+    raw: rawLog,
+    savedTags: results.map((row) => ({
+      bleId: row.bleId,
+      label: row.label || null,
+    })),
+  };
+};
+
+/**
+ * Public ingest endpoint for the native Android reader / gateway.
+ *
+ * Auth: `Authorization: Bearer <token>` matching a BleScanner.tokenHash.
+ *
+ * Accepts either a single sighting or `{ sightings: [...] }`. Each entry is:
+ *   - mac | address | ibeacon uuid/major/minor | bleId
+ *   - rssi (optional)
+ *   - lat, lng, accuracy (GPS of the phone, same scope as /ble-sightings)
+ *   - seenAt (ISO)
+ *
+ * Unknown advertisements are silently dropped. Known tags are written as
+ * BleSighting docs with `source: "android"` and throttled per tag so the
+ * reader can loop every ~60s without duplicating rows.
+ */
+app.post("/ble-scanner/:scannerKey", async (req, res) => {
+  try {
+    const scannerKey = String(req.params.scannerKey || "").trim();
+    if (!scannerKey) {
+      return res.status(401).json({ error: "Missing scanner key" });
+    }
+    const authHeader = req.headers.authorization || "";
+    const [scheme, token] = authHeader.split(" ");
+    if (scheme !== "Bearer" || !token) {
+      return res.status(401).json({ error: "Expected Authorization: Bearer <token>" });
+    }
+
+    const scanner = await BleScanner.findOne({ scannerKey });
+    if (!scanner || !scanner.active) {
+      return res.status(401).json({ error: "Scanner not found or inactive" });
+    }
+    const tokenOk = await bcrypt.compare(token, scanner.tokenHash);
+    if (!tokenOk) {
+      return res.status(401).json({ error: "Invalid token" });
+    }
+
+    const body = req.body || {};
+    const raw = Array.isArray(body.sightings) ? body.sightings : [body];
+    const nowTs = Date.now();
+    const lat = bleToNum(body.lat);
+    const lng = bleToNum(body.lng);
+    const accuracy = bleToNum(body.accuracy);
+    const gpsSeenAt = body.seenAt ? new Date(body.seenAt) : null;
+
+    const results = [];
+    const skipped = { unknown: 0, invalid: 0, throttled: 0 };
+
+    for (const entry of raw) {
+      const adv = normalizeScannerAdvertisement(entry);
+      if (!adv || (!adv.bleIdHint && !adv.mac && !adv.ibeaconId && !adv.name)) {
+        skipped.invalid += 1;
+        continue;
+      }
+      const tag = await findActiveBleTagForScan(adv);
+      if (!tag) {
+        skipped.unknown += 1;
+        continue;
+      }
+
+      const seenAt = entry.seenAt
+        ? new Date(entry.seenAt)
+        : gpsSeenAt || new Date();
+      const entryLat = bleToNum(entry.lat) ?? lat;
+      const entryLng = bleToNum(entry.lng) ?? lng;
+      const entryAccuracy = bleToNum(entry.accuracy) ?? accuracy;
+      const locationSighting = {
+        lat: entryLat,
+        lng: entryLng,
+        accuracy: entryAccuracy,
+        seenAt: Number.isNaN(seenAt.getTime()) ? new Date() : seenAt,
+        source: "android",
+      };
+
+      const lastSighting = await BleSighting.findOne({ bleId: tag.bleId })
+        .sort({ seenAt: -1 })
+        .select("seenAt source");
+      if (
+        lastSighting &&
+        nowTs - new Date(lastSighting.seenAt).getTime() < BLE_SCANNER_THROTTLE_MS
+      ) {
+        await rememberTagLocation(tag, locationSighting);
+        skipped.throttled += 1;
+        continue;
+      }
+
+      const reportedBy =
+        String(body.deviceId || "").trim() || scanner.operator || scanner.name;
+      const sighting = await BleSighting.create({
+        bleId: tag.bleId,
+        bleTag: tag._id,
+        label: tag.label || null,
+        rssi: bleToNum(adv.rssi),
+        lat: entryLat,
+        lng: entryLng,
+        accuracy: entryAccuracy,
+        seenAt: Number.isNaN(seenAt.getTime()) ? new Date() : seenAt,
+        source: "android",
+        scanner: scanner._id,
+        reportedBy,
+      });
+      await rememberTagLocation(tag, sighting);
+
+      let eventResult = { created: false, reason: "not_requested" };
+      try {
+        eventResult = await maybeCreateBleBitacoraEvent({
+          tag,
+          sighting,
+          reportedBy,
+          createEvent: !!entry.createEvent || !!body.createEvent,
+        });
+      } catch (eventErr) {
+        console.error("Android BLE event from sighting failed:", eventErr);
+        eventResult = { created: false, reason: "event_error" };
+      }
+
+      try {
+        await fulfillBleLocateRequests(
+          sighting.toObject ? sighting.toObject() : sighting,
+          reportedBy,
+        );
+      } catch (fulfillErr) {
+        console.error("Android BLE locate request fulfill failed:", fulfillErr);
+      }
+
+      results.push({
+        bleId: tag.bleId,
+        label: tag.label || null,
+        seenAt: sighting.seenAt,
+        bleEventCreated: !!eventResult.created,
+      });
+    }
+
+    const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || null;
+    const update = {
+      lastSeenAt: new Date(),
+      $inc: {
+        totalReports: 1,
+        totalSightings: results.length,
+      },
+    };
+    if (lat != null) update.lastLat = lat;
+    if (lng != null) update.lastLng = lng;
+    if (accuracy != null) update.lastAccuracy = accuracy;
+    if (ip) update.lastIp = ip;
+    update.lastReport = summarizeScannerReport({
+      body,
+      raw,
+      lat,
+      lng,
+      accuracy,
+      results,
+      skipped,
+    });
+    await BleScanner.updateOne({ _id: scanner._id }, update);
+    try {
+      await recordBleScannerDevice({
+        scanner,
+        deviceId: body.deviceId,
+        lastReport: update.lastReport,
+        lat,
+        lng,
+        accuracy,
+        ip,
+        savedCount: results.length,
+      });
+    } catch (deviceErr) {
+      console.error("BLE scanner device session update failed:", deviceErr);
+    }
+
+    res.status(200).json({
+      status: "OK",
+      saved: results.length,
+      skipped,
+      sightings: results,
+    });
+  } catch (err) {
+    console.error("Error ingesting BLE scanner payload:", err);
     res.status(500).json({ error: err.message });
   }
 });

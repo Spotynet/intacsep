@@ -1,4 +1,4 @@
-import React, {useState, useEffect, useMemo} from "react";
+import React, {useState, useEffect, useMemo, useCallback} from "react";
 import {useParams, useNavigate} from "react-router-dom";
 import {useWialon} from "../../context/WialonProvider";
 import Sidebar from "../Sidebar";
@@ -8,6 +8,7 @@ import BitacoraBlePanel from "./BitacoraBlePanel";
 import {FontAwesomeIcon} from "@fortawesome/react-fontawesome";
 import {faPlus} from "@fortawesome/free-solid-svg-icons";
 import {useAuth} from "../../context/AuthContext";
+import {useBlePresence} from "../../context/BlePresenceProvider";
 import {Form, Tabs, Tab} from "react-bootstrap";
 import "bootstrap/dist/js/bootstrap.bundle.min.js";
 import CreateTransporteModal from "./Transportes/CreateTransporteModal";
@@ -612,8 +613,8 @@ const BitacoraDetailPage = ({edited}) => {
     return (bleMapTags || [])
       .map((t) => {
         const last = t.lastSighting || {};
-        const lat = last.lat ?? t.lat ?? null;
-        const lng = last.lng ?? t.lng ?? null;
+        const lat = last.lat ?? t.lastLat ?? t.lat ?? null;
+        const lng = last.lng ?? t.lastLng ?? t.lng ?? null;
         return {
           bleId: t.bleId,
           label: t.label || t.name || t.bleId,
@@ -627,17 +628,43 @@ const BitacoraDetailPage = ({edited}) => {
           transporteInternalId: t.transporteInternalId || null,
           lat,
           lng,
-          seenAt: last.seenAt || t.seenAt || null,
-          accuracy: last.accuracy ?? null,
+          seenAt: last.seenAt || t.lastSeenAt || t.seenAt || null,
+          accuracy: last.accuracy ?? t.lastAccuracy ?? null,
           rssi: last.rssi ?? null,
         };
       })
       .filter((t) => {
-        if (t.lat == null || t.lng == null) return false;
         if (!t.bitacoraId || !bitacora?.bitacora_id) return true;
         return String(t.bitacoraId) === String(bitacora.bitacora_id);
       });
   }, [bleMapTags, clientBleConfig.enabled, bitacora?.bitacora_id]);
+
+  const bleMapMarkersPositioned = useMemo(
+    () => bleMapMarkers.filter((t) => t.lat != null && t.lng != null),
+    [bleMapMarkers],
+  );
+
+  const blePresence = useBlePresence();
+  useEffect(() => {
+    const onlyTag = bleMapMarkers.length === 1 ? bleMapMarkers[0]?.bleId : "";
+    blePresence.preferTag?.(onlyTag || "");
+    return () => blePresence.preferTag?.("");
+  }, [bleMapMarkers, blePresence.preferTag]);
+  const handleBleLocate = useCallback(
+    async (tag) => {
+      const result = await blePresence.requestLocate(tag?.bleId);
+      if (bitacora?._id) {
+        try {
+          const data = await fetchBitacoraBleTags(bitacora._id);
+          setBleMapTags(data?.tags || []);
+        } catch (err) {
+          console.warn("BLE map tags reload failed:", err);
+        }
+      }
+      return result;
+    },
+    [blePresence, bitacora?._id],
+  );
 
   const handleEditTransporte = async () => {
     const selected = selectedTransporte;
@@ -1263,7 +1290,7 @@ const BitacoraDetailPage = ({edited}) => {
       }
     };
     load();
-    const intervalMs = Math.max(5, clientBleConfig.posicionIntervaloSeg || 30) * 1000;
+    const intervalMs = 5000;
     const timer = setInterval(load, intervalMs);
     return () => {
       cancelled = true;
@@ -1271,8 +1298,8 @@ const BitacoraDetailPage = ({edited}) => {
     };
   }, [
     clientBleConfig.enabled,
-    clientBleConfig.posicionIntervaloSeg,
     bitacora?._id,
+    blePresence.lastSightingAt,
   ]);
 
   // Update edited_bitacora when origenes and destinos are loaded
@@ -2424,7 +2451,7 @@ const BitacoraDetailPage = ({edited}) => {
                               <i className="fa fa-map-marked-alt"></i>
                               <p>
                                 {clientBleConfig.enabled
-                                  ? "Sin GPS ni tags BLE con posición en esta bitácora."
+                                  ? "Sin GPS ni tags BLE vinculados en esta bitácora."
                                   : "Sin GPS asociados a los transportes de esta bitácora."}
                               </p>
                             </div>
@@ -2434,6 +2461,7 @@ const BitacoraDetailPage = ({edited}) => {
                               unitIds={bitacoraUnitIds}
                               bleMarkers={clientBleConfig.enabled ? bleMapMarkers : null}
                               isActive={activeTab === "mapa_eventos"}
+                              onBleLocate={clientBleConfig.enabled ? handleBleLocate : null}
                               onBleRegisterEvent={
                                 clientBleConfig.eventosEnabled && roleData?.bit_eventos?.create
                                   ? (tag) => {
@@ -2551,7 +2579,7 @@ const BitacoraDetailPage = ({edited}) => {
         }}
         edited={edited}
         eventTypes={eventTypes}
-        bleTags={clientBleConfig.eventosEnabled ? bleMapMarkers : []}
+        bleTags={clientBleConfig.eventosEnabled ? bleMapMarkersPositioned : []}
         initialBlePosition={bleEventSeed}
         initialTransporteId={
           bleEventSeed?.transporteId || bleEventSeed?.transporteInternalId || null

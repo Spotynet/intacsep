@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Intacsep</string>
+    <string name="app_section">Monitoreo / Tags BLE</string>
+    <string name="app_subtitle">Lector de tags BLE</string>
+    <string name="start">Iniciar</string>
+    <string name="stop">Detener</string>
+    <string name="metric_idle">Último tag</string>
+    <string name="metric_scanning">Tags oídos</string>
+    <string name="gps_label">GPS</string>
+    <string name="gps_waiting">Esperando GPS de este Android</string>
+    <string name="status_idle">Listo para leer</string>
+    <string name="status_scanning">Leyendo tags</string>
+    <string name="status_idle_badge">Inactivo</string>
+    <string name="status_scanning_badge">Activo</string>
+    <string name="notification_title">Intacsep está leyendo tags BLE</string>
+    <string name="notification_text">El teléfono puede estar bloqueado. La ubicación guardada es la de este Android.</string>
+    <string name="help_text">Pulsa Iniciar, concede los permisos y puedes bloquear la pantalla. Intacsep guarda la ubicación de este Android cuando detecta un tag registrado.</string>
+</resources>

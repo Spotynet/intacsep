@@ -249,16 +249,7 @@ const BitacoraBlePanel = ({
     [stopPresenceTracking],
   );
 
-  const throttleMsForTag = useCallback((bleId) => {
-    const tag = tagsByIdRef.current[bleId];
-    const appSeg = Number(posicionIntervaloSegRef.current);
-    const txSeg = Number(tag?.txIntervalSeg);
-    const candidates = [];
-    if (Number.isFinite(appSeg) && appSeg >= 5) candidates.push(Math.round(appSeg));
-    if (Number.isFinite(txSeg) && txSeg >= 1) candidates.push(Math.round(txSeg));
-    if (!candidates.length) return SIGHTING_POST_THROTTLE_MS;
-    return Math.max(...candidates) * 1000;
-  }, []);
+  const throttleMsForTag = useCallback(() => SIGHTING_POST_THROTTLE_MS, []);
 
   const persistLinkedSighting = useCallback(
     async (device) => {
@@ -906,8 +897,10 @@ const BitacoraBlePanel = ({
                 (t.transporteInternalId && x.internalId === t.transporteInternalId) ||
                 (t.transporteId && x.id === t.transporteId),
             );
-            const last = t.lastSighting;
-            const hasGps = last?.lat != null && last?.lng != null;
+            const last = t.lastSighting || {};
+            const lat = last.lat ?? t.lastLat;
+            const lng = last.lng ?? t.lastLng;
+            const hasGps = lat != null && lng != null;
             return (
               <article key={t.bleId} className={`bit-ble-card ${last?.seenAt ? "is-seen" : ""}`}>
                 <div className="bit-ble-card__icon" aria-hidden="true">
@@ -935,10 +928,10 @@ const BitacoraBlePanel = ({
                   </div>
                 </div>
                 <div className="bit-ble-card__sighting">
-                  <span className="bit-ble-card__when">{formatTime(last?.seenAt)}</span>
+                  <span className="bit-ble-card__when">{formatTime(last?.seenAt || t.lastSeenAt)}</span>
                   <span className={`bit-ble-card__gps ${hasGps ? "is-ready" : ""}`}>
                     <i className={`fa-solid ${hasGps ? "fa-location-dot" : "fa-location-crosshairs"}`} aria-hidden="true" />
-                    {hasGps ? formatCoords(last.lat, last.lng) : "Sin posición"}
+                    {hasGps ? formatCoords(lat, lng) : "Sin posición"}
                   </span>
                 </div>
                 {canEdit && (

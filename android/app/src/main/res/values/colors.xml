@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Same palette as the Intacsep web app -->
+    <color name="ic_launcher_background">#0F172A</color>
+    <color name="brand_dark">#0F172A</color>
+    <color name="brand_dark_mid">#1E293B</color>
+    <color name="brand_accent">#4F6EF7</color>
+    <color name="brand_primary">#2563EB</color>
+    <color name="brand_primary_dark">#1D4ED8</color>
+    <color name="page_bg">#0F172A</color>
+    <color name="ring_track">#334155</color>
+    <color name="ring_idle">#64748B</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="border">#E5E7EB</color>
+    <color name="text_primary">#111827</color>
+    <color name="text_secondary">#4B5563</color>
+    <color name="text_muted">#64748B</color>
+    <color name="text_on_dark">#F8FAFC</color>
+    <color name="text_on_dark_sub">#94A3B8</color>
+    <color name="badge_ok_bg">#ECFDF5</color>
+    <color name="badge_ok_text">#047857</color>
+    <color name="badge_ok_border">#A7F3D0</color>
+    <color name="badge_idle_bg">#F1F5F9</color>
+    <color name="badge_idle_text">#475569</color>
+    <color name="badge_idle_border">#CBD5E1</color>
+    <color name="danger">#B91C1C</color>
+    <color name="danger_border">#FECACA</color>
+    <color name="white">#FFFFFF</color>
+</resources>

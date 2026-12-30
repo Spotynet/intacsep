@@ -5,6 +5,7 @@ import FilterBar from "../FilterBar";
 import {Select} from "../Select";
 import CellBadge from "../CellBadge";
 import {useAuth} from "../../context/AuthContext";
+import {useBlePresence} from "../../context/BlePresenceProvider";
 import {useSidebar} from "../../context/SidebarContext";
 import {useNavigate} from "react-router-dom";
 import {
@@ -33,6 +34,7 @@ import {matchDeviceToRegisteredTag} from "./blePresenceLogic";
 import BleQrScanner from "./BleQrScanner";
 import BleTagRegisterWizard from "./BleTagRegisterWizard";
 import BleTagInventoryList from "./BleTagInventoryList";
+import BleScannerSetupPanel from "./BleScannerSetupPanel";
 
 /** Min gap between DB writes per tag during continuous scan. */
 const SIGHTING_POST_THROTTLE_MS = 5000;
@@ -45,6 +47,7 @@ const normalizeTag = (tag) => ({
 
 const BleIntacsepPage = () => {
   const {user, verifyToken, setUser} = useAuth();
+  const blePresence = useBlePresence();
   const {isSidebarCollapsed, setIsMobileSidebarOpen} = useSidebar();
   const navigate = useNavigate();
   const baseUrl = import.meta.env.VITE_BASE_URL;
@@ -81,6 +84,7 @@ const BleIntacsepPage = () => {
   const [query, setQuery] = useState("");
   const [clienteFilter, setClienteFilter] = useState("");
   const [assignment, setAssignment] = useState("");
+  const [locatingBleId, setLocatingBleId] = useState("");
 
   const stopScanRef = useRef(null);
   const gpsRef = useRef(null);
@@ -159,6 +163,23 @@ const BleIntacsepPage = () => {
       setLoadingDb(false);
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    const reload = () => {
+      void fetchBleTags()
+        .then((tags) => {
+          if (!cancelled) setRegistry((tags || []).map(normalizeTag));
+        })
+        .catch((err) => console.warn("BLE inventory sighting reload failed:", err));
+    };
+    if (blePresence.lastSightingAt) reload();
+    const timer = setInterval(reload, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [blePresence.lastSightingAt]);
 
   useEffect(() => {
     const init = async () => {
@@ -689,6 +710,34 @@ const BleIntacsepPage = () => {
     }
   };
 
+  const handleLocateTag = async (tag) => {
+    if (!tag?.bleId || locatingBleId) return;
+    setLocatingBleId(tag.bleId);
+    setErrorMsg("");
+    setStatusMsg(`Guardando ubicación actual de ${tag.label || tag.mac || tag.bleId}…`);
+    try {
+      const result = await blePresence.requestLocate(tag.bleId);
+      if (result?.ok) {
+        setErrorMsg("");
+        setStatusMsg(result.message || "Ubicación actualizada con el GPS del teléfono.");
+        try {
+          const tags = await fetchBleTags();
+          setRegistry((tags || []).map(normalizeTag));
+        } catch (err) {
+          console.warn("BLE inventory reload failed:", err);
+        }
+      } else {
+        setStatusMsg("");
+        setErrorMsg(result?.message || "No se pudo detectar el tag.");
+      }
+    } catch (err) {
+      setStatusMsg("");
+      setErrorMsg(err?.message || "No se pudo detectar el tag.");
+    } finally {
+      setLocatingBleId("");
+    }
+  };
+
   const handleProgramOnDevice = async (tag) => {
     setErrorMsg("");
     if (!canRegister) {
@@ -862,6 +911,8 @@ const BleIntacsepPage = () => {
               </div>
             )}
 
+            <BleScannerSetupPanel canManage={canCreate || canUpdate} />
+
             <div className="bits-table-shell ble-inv-table-shell">
               <BleTagInventoryList
                 tags={filteredRegistry}
@@ -869,6 +920,8 @@ const BleIntacsepPage = () => {
                 canRegister={canRegister}
                 canDelete={canDelete}
                 programmingBleId={programmingBleId}
+                locatingBleId={locatingBleId}
+                onLocate={handleLocateTag}
                 onDelete={handleUnregister}
                 onProgram={handleProgramOnDevice}
                 onMarkHc={handleMarkProgrammedManual}

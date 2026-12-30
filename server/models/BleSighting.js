@@ -48,8 +48,15 @@ const BleSightingSchema = new mongoose.Schema(
     source: {
       type: String,
       trim: true,
-      enum: ["phone", "requestDevice", "leScan", "mock", "gateway", "unknown"],
+      enum: ["phone", "requestDevice", "leScan", "automate", "android", "mock", "gateway", "unknown"],
       default: "phone",
+    },
+    /** When source is android (or legacy automate), the BleScanner id that posted the detection. */
+    scanner: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "BleScanner",
+      default: null,
+      index: true,
     },
     reportedBy: {
       type: String,

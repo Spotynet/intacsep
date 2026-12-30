@@ -1,9 +1,32 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const APK_MIME = 'application/vnd.android.package-archive'
+
+const apkDownloadHeaders = () => {
+  const apply = (req, res, next) => {
+    const path = (req.url || '').split('?')[0]
+    if (path.endsWith('.apk')) {
+      res.setHeader('Content-Type', APK_MIME)
+      res.setHeader('Content-Disposition', 'attachment; filename="intacsep-ble-reader.apk"')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+    }
+    next()
+  }
+  return {
+    name: 'apk-download-headers',
+    configureServer(server) {
+      server.middlewares.use(apply)
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(apply)
+    },
+  }
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: [react(), apkDownloadHeaders()],
   build: {
     // Enable minification
     minify: 'terser',

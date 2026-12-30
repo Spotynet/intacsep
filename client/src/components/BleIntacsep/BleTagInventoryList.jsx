@@ -28,6 +28,8 @@ const BleTagInventoryList = ({
   onDelete,
   onProgram,
   onMarkHc,
+  onLocate,
+  locatingBleId,
   emptyMessage,
 }) => {
   const columns = useMemo(
@@ -74,7 +76,13 @@ const BleTagInventoryList = ({
         key: "visto",
         header: "Última vista",
         width: "14%",
-        render: (row) => formatTime(row.lastSighting?.seenAt),
+        render: (row) => {
+          const seen = formatTime(row.lastSighting?.seenAt || row.lastSeenAt);
+          const lat = row.lastSighting?.lat ?? row.lastLat;
+          const lng = row.lastSighting?.lng ?? row.lastLng;
+          if (lat == null || lng == null) return seen;
+          return `${seen} · ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`;
+        },
       },
       {
         key: "tx",
@@ -103,6 +111,14 @@ const BleTagInventoryList = ({
   const actions = useMemo(
     () => [
       {
+        icon: "fas fa-location-crosshairs",
+        className: "action-btn btn-primary",
+        title: "Detectar ubicación ahora",
+        show: typeof onLocate === "function",
+        disabled: (row) => locatingBleId === row.bleId,
+        onClick: (row) => onLocate(row),
+      },
+      {
         icon: "fas fa-broadcast-tower",
         className: "action-btn btn-primary",
         title: "Programar GATT",
@@ -125,7 +141,7 @@ const BleTagInventoryList = ({
         onClick: (row) => onDelete(row.bleId),
       },
     ],
-    [canRegister, canDelete, programmingBleId, onProgram, onMarkHc, onDelete],
+    [canRegister, canDelete, programmingBleId, locatingBleId, onProgram, onMarkHc, onDelete, onLocate],
   );
 
   return (
@@ -134,7 +150,7 @@ const BleTagInventoryList = ({
       maxHeight="100%"
       data={tags}
       columns={columns}
-      actions={canRegister || canDelete ? actions : []}
+      actions={canRegister || canDelete || typeof onLocate === "function" ? actions : []}
       rowKey="bleId"
       emptyMessage={
         emptyMessage ||
@@ -155,6 +171,8 @@ BleTagInventoryList.propTypes = {
   onDelete: PropTypes.func,
   onProgram: PropTypes.func,
   onMarkHc: PropTypes.func,
+  onLocate: PropTypes.func,
+  locatingBleId: PropTypes.string,
   emptyMessage: PropTypes.string,
 };
 

@@ -429,6 +429,19 @@ export const upsertBleTag = async (payload) => {
   return await response.json();
 };
 
+export const bindBleTagRadio = async (bleId, radioIds, name = null) => {
+  const response = await authFetch(`${baseUrl}/ble-tags/${encodeURIComponent(bleId)}/radio`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ radioIds, name }),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to save BLE radio id");
+  }
+  return await response.json();
+};
+
 export const deleteBleTag = async (bleId) => {
   const response = await authFetch(`${baseUrl}/ble-tags/${encodeURIComponent(bleId)}`, {
     method: "DELETE",
@@ -449,6 +462,50 @@ export const fetchBleSightings = async ({ bleId, limit = 100, since } = {}) => {
     method: "GET",
   });
   if (!response.ok) throw new Error("Failed to fetch BLE sightings");
+  return await response.json();
+};
+
+const readBleApiError = async (response, fallback) => {
+  const text = await response.text().catch(() => "");
+  try {
+    const err = JSON.parse(text);
+    if (err?.error) return err.error;
+    if (err?.message) return err.message;
+  } catch {
+    /* HTML or empty body */
+  }
+  return fallback;
+};
+
+export const createBleLocateRequest = async (bleId, mac = null) => {
+  const response = await authFetch(`${baseUrl}/ble-locate-requests`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bleId, mac }),
+  });
+  if (!response.ok) {
+    throw new Error(await readBleApiError(response, "Failed to request BLE location"));
+  }
+  return await response.json();
+};
+
+export const fetchBleLocateRequest = async (id) => {
+  const response = await authFetch(`${baseUrl}/ble-locate-requests/${encodeURIComponent(id)}`, {
+    method: "GET",
+  });
+  if (!response.ok) {
+    throw new Error(await readBleApiError(response, "Failed to fetch BLE locate request"));
+  }
+  return await response.json();
+};
+
+export const fetchPendingBleLocateRequests = async () => {
+  const response = await authFetch(`${baseUrl}/ble-locate-requests?pending=1`, {
+    method: "GET",
+  });
+  if (!response.ok) {
+    throw new Error(await readBleApiError(response, "Failed to fetch pending BLE locate requests"));
+  }
   return await response.json();
 };
 
@@ -476,6 +533,62 @@ export const clearBleSightings = async ({ bleId, all = false } = {}) => {
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));
     throw new Error(err.error || "Failed to clear BLE sightings");
+  }
+  return await response.json();
+};
+
+// ── BLE scanners (native Android reader) ─────────────────────────────────────
+
+const bleScannerError = async (response, fallback) => {
+  const err = await response.json().catch(() => ({}));
+  const detail = err.error || err.message || fallback;
+  if (response.status === 404) {
+    return new Error("El servidor aún no tiene la ruta de escáneres BLE. Hay que publicar el API nuevo.");
+  }
+  if (response.status === 401) {
+    return new Error(detail === "Unauthorized: Token missing" || detail === "Unauthorized: Invalid token"
+      ? "Sesión no válida para leer escáneres. Cierra sesión, vuelve a entrar e inténtalo de nuevo."
+      : detail);
+  }
+  return new Error(`${detail} (HTTP ${response.status})`);
+};
+
+export const fetchBleScanners = async () => {
+  const response = await authFetch(`${baseUrl}/ble-scanners`, { method: "GET" });
+  if (!response.ok) {
+    throw await bleScannerError(response, "No se pudieron cargar los escáneres BLE");
+  }
+  return await response.json();
+};
+
+export const fetchBleScannerDevices = async () => {
+  const response = await authFetch(`${baseUrl}/ble-scanner-devices`, { method: "GET" });
+  if (!response.ok) {
+    throw await bleScannerError(response, "No se pudieron cargar las sesiones del lector Android");
+  }
+  return await response.json();
+};
+
+export const updateBleScanner = async (id, payload) => {
+  const response = await authFetch(`${baseUrl}/ble-scanners/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to update BLE scanner");
+  }
+  return await response.json();
+};
+
+export const deleteBleScanner = async (id) => {
+  const response = await authFetch(`${baseUrl}/ble-scanners/${id}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || "Failed to delete BLE scanner");
   }
   return await response.json();
 };

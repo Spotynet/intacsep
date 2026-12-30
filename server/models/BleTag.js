@@ -36,6 +36,14 @@ const BleTagSchema = new mongoose.Schema(
       trim: true,
       uppercase: true,
     },
+    /**
+     * Radio identities learned from a nearby advertisement (iBeacon id and/or
+     * Chrome device id). Lets later LE scans match a tag registered only by MAC.
+     */
+    radioIds: {
+      type: [String],
+      default: [],
+    },
     /** Client that owns / may use this tag (matches Bitacora.cliente = razon_social). */
     cliente: {
       type: String,
@@ -116,6 +124,12 @@ const BleTagSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    /** Last receiver coordinates assigned after a MAC match. */
+    lastLat: {type: Number, default: null},
+    lastLng: {type: Number, default: null},
+    lastAccuracy: {type: Number, default: null},
+    lastSeenAt: {type: Date, default: null},
+    lastSource: {type: String, trim: true, default: null},
     txIntervalProgrammedBy: {
       type: String,
       trim: true,

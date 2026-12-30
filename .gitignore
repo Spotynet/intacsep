@@ -11,6 +11,16 @@
 /.env
 /client/.env
 /server/.env
+/server/.env.ble-scanner
+
+# Android reader
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/secrets.properties
+/android/*.apk
+/client/public/android/*.apk
 
 # Logs
 /logs

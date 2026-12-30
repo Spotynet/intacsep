@@ -10,6 +10,7 @@ const MapWialonPanel = ({
   isActive = true,
   onComplianceChange,
   onBleRegisterEvent = null,
+  onBleLocate = null,
   embedded = false,
   clientFilter = "",
   clientOptions = null,
@@ -40,6 +41,7 @@ const MapWialonPanel = ({
         isActive={isActive}
         onComplianceChange={onComplianceChange}
         onBleRegisterEvent={onBleRegisterEvent}
+        onBleLocate={onBleLocate}
         clientFilter={clientFilter}
         clientOptions={clientOptions}
         onClientFilterChange={onClientFilterChange}

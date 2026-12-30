@@ -84,7 +84,7 @@ const BLE_MARK_SVG = `<svg class="ble-mark" viewBox="0 0 24 24" aria-hidden="tru
   <path fill="currentColor" d="M17.71 7.71 12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"/>
 </svg>`;
 
-const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
+const buildBlePopupHtml = (tag, {canRegister = false, canLocate = false} = {}) => {
   const folio = tag.folioBle || tag.placa || "—";
   const label = tag.label || "—";
   const bleId = tag.bleId || "—";
@@ -101,8 +101,14 @@ const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
     tag.txIntervalSeg != null && Number.isFinite(Number(tag.txIntervalSeg))
       ? `${Number(tag.txIntervalSeg)} s`
       : "—";
+  const safeBleId = String(bleId).replace(/"/g, "&quot;");
+  const locateBtn = canLocate
+    ? `<button type="button" class="ble-map-popup__btn ble-map-popup__btn--locate" data-ble-locate="${safeBleId}">
+         <i class="fa fa-location-crosshairs"></i> Detectar ubicación
+       </button>`
+    : "";
   const registerBtn = canRegister
-    ? `<button type="button" class="ble-map-popup__btn" data-ble-register="${String(bleId).replace(/"/g, "&quot;")}">
+    ? `<button type="button" class="ble-map-popup__btn" data-ble-register="${safeBleId}">
          <i class="fa fa-plus"></i> Registrar evento con esta posición
        </button>`
     : "";
@@ -134,7 +140,7 @@ const buildBlePopupHtml = (tag, {canRegister = false} = {}) => {
         <div class="wialon-popup__label">Última detección</div>
         <div class="wialon-popup__value">${seenAt}</div>
       </div>
-      ${registerBtn ? `<div class="ble-map-popup__actions">${registerBtn}</div>` : ""}
+      ${locateBtn || registerBtn ? `<div class="ble-map-popup__actions">${locateBtn}${registerBtn}</div>` : ""}
     </div>
   `;
 };
@@ -156,6 +162,7 @@ const WialonMap = ({
   onComplianceChange,
   bleMarkers = null,
   onBleRegisterEvent = null,
+  onBleLocate = null,
   clientFilter = "",
   clientOptions = null,
   onClientFilterChange = null,
@@ -176,6 +183,8 @@ const WialonMap = ({
   const loadGeofencesRef = useRef(null);
   const onBleRegisterEventRef = useRef(onBleRegisterEvent);
   onBleRegisterEventRef.current = onBleRegisterEvent;
+  const onBleLocateRef = useRef(onBleLocate);
+  onBleLocateRef.current = onBleLocate;
 
   const throttleTimers = useRef({});
   const moveendTimer = useRef(null);
@@ -197,6 +206,8 @@ const WialonMap = ({
   const [geofenceCount, setGeofenceCount] = useState(0);
   const [complianceByUnit, setComplianceByUnit] = useState({});
   const [layerFilter, setLayerFilter] = useState("all");
+  const [bleLocateBusyId, setBleLocateBusyId] = useState("");
+  const [bleLocateMessage, setBleLocateMessage] = useState("");
   const [clientMenuOpen, setClientMenuOpen] = useState(false);
   const embeddedMap = String(className || "").includes("wialon-map-wrapper--embedded");
   const [listOpen, setListOpen] = useState(() => {
@@ -268,16 +279,14 @@ const WialonMap = ({
     const cur = String(searchTerm || "").trim().toLowerCase();
     const selected = normCliente(clientFilter);
     return bleMarkers.filter((t) => {
-      if (
-        !t ||
-        !t.bleId ||
-        t.lat == null ||
-        t.lng == null ||
-        !Number.isFinite(Number(t.lat)) ||
-        !Number.isFinite(Number(t.lng))
-      ) {
-        return false;
-      }
+      if (!t || !t.bleId) return false;
+      const positioned =
+        t.lat != null &&
+        t.lng != null &&
+        Number.isFinite(Number(t.lat)) &&
+        Number.isFinite(Number(t.lng));
+      // Bitácora map lists linked tags before they have a phone location, so the operator can detect them.
+      if (!positioned && typeof onBleLocate !== "function") return false;
       if (selected && normCliente(t.cliente) !== selected) return false;
       if (!cur) return true;
       const haystack = [t.label, t.bleId, t.folioBle, t.placa, t.mac, t.cliente, t.bitacoraId]
@@ -286,7 +295,7 @@ const WialonMap = ({
         .toLowerCase();
       return haystack.includes(cur);
     });
-  }, [bleMarkers, searchTerm, clientFilter]);
+  }, [bleMarkers, searchTerm, clientFilter, onBleLocate]);
 
   const tagsEnabled = Array.isArray(bleMarkers);
   const showUnits = !tagsEnabled || layerFilter !== "tags";
@@ -1217,6 +1226,17 @@ const WialonMap = ({
     if (!container) return undefined;
 
     const onClick = (e) => {
+      const locateBtn = e.target?.closest?.("[data-ble-locate]");
+      if (locateBtn && container.contains(locateBtn)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const bleId = locateBtn.getAttribute("data-ble-locate");
+        const tag = bleId ? bleTagsByIdRef.current[bleId] : null;
+        if (tag && typeof onBleLocateRef.current === "function") {
+          void handleBleLocateRef.current?.(tag);
+        }
+        return;
+      }
       const btn = e.target?.closest?.("[data-ble-register]");
       if (!btn || !container.contains(btn)) return;
       e.preventDefault();
@@ -1238,6 +1258,7 @@ const WialonMap = ({
 
     const tags = visibleBleList;
     const canRegister = typeof onBleRegisterEventRef.current === "function";
+    const canLocate = typeof onBleLocateRef.current === "function";
     const icon = createBleIcon();
     const popupOpts = {
       maxWidth: 300,
@@ -1266,7 +1287,7 @@ const WialonMap = ({
       if (!Number.isFinite(lat) || !Number.isFinite(lng) || !tag.bleId) continue;
 
       let marker = bleMarkersByIdRef.current[tag.bleId];
-      const html = buildBlePopupHtml(tag, {canRegister});
+      const html = buildBlePopupHtml(tag, {canRegister, canLocate});
 
       if (!marker) {
         marker = L.marker([lat, lng], {
@@ -1361,10 +1382,48 @@ const WialonMap = ({
     [updateTrace]
   );
 
+  const handleBleLocate = useCallback(async (tag) => {
+    if (!tag?.bleId || typeof onBleLocateRef.current !== "function") return;
+    setBleLocateBusyId(String(tag.bleId));
+    setBleLocateMessage(`Guardando ubicación actual de ${tag.label || tag.mac || tag.bleId}…`);
+    try {
+      const result = await onBleLocateRef.current(tag);
+      setBleLocateMessage(result?.message || (result?.ok ? "Detección terminada." : "No se pudo detectar el tag."));
+      const lat = Number(result?.lat);
+      const lng = Number(result?.lng);
+      if (result?.ok && Number.isFinite(lat) && Number.isFinite(lng) && mapInstance.current) {
+        selectedUnitId.current = null;
+        setSelectedUnit(null);
+        setShowDetail(false);
+        setDetailUnit(null);
+        setSelectedBleId(tag.bleId);
+        mapInstance.current.setView([lat, lng], 15);
+      }
+    } catch (err) {
+      setBleLocateMessage(err?.message || "No se pudo detectar el tag.");
+    } finally {
+      setBleLocateBusyId("");
+    }
+  }, []);
+  const handleBleLocateRef = useRef(handleBleLocate);
+  handleBleLocateRef.current = handleBleLocate;
+
   const handleSelectBle = useCallback((tag) => {
     const lat = Number(tag?.lat);
     const lng = Number(tag?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !mapInstance.current) return;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !mapInstance.current) {
+      if (tag?.bleId) {
+        setSelectedBleId(tag.bleId);
+        setSelectedUnit(null);
+        selectedUnitId.current = null;
+        setShowDetail(false);
+        setDetailUnit(null);
+        if (typeof onBleLocateRef.current === "function") {
+          setBleLocateMessage("Sin ubicación. Toca detectar para buscar el tag.");
+        }
+      }
+      return;
+    }
 
     selectedUnitId.current = null;
     setSelectedUnit(null);
@@ -1468,6 +1527,10 @@ const WialonMap = ({
         </div>
       )}
       <div ref={mapRef} className="wialon-map-container" />
+
+      {bleLocateMessage && (
+        <div className="wialon-map-locate-status" role="status">{bleLocateMessage}</div>
+      )}
 
       {(tagsEnabled || clientFilterEnabled) && (
         <div className={`wialon-map-float-filters${clientFilterEnabled ? " wialon-map-float-filters--with-client" : ""}`}>
@@ -1591,7 +1654,7 @@ const WialonMap = ({
           {visibleUnitCount === 0 && visibleBleCount === 0 ? (
             <div className="wialon-map-sidebar__empty">
               {layerFilter === "tags"
-                ? "Sin tags con posición"
+                ? (typeof onBleLocate === "function" ? "Sin tags" : "Sin tags con posición")
                 : layerFilter === "units"
                   ? "Sin unidades"
                   : "Sin unidades ni tags"}
@@ -1613,15 +1676,33 @@ const WialonMap = ({
                       {tag.label || tag.bleId}
                     </span>
                     <span className="wialon-map-sidebar__meta">
-                      {tag.bitacoraId
-                        ? `Bitácora ${tag.bitacoraId}`
-                        : tag.folioBle || tag.placa
-                          ? `Folio ${tag.folioBle || tag.placa}`
-                          : tag.cliente || "Tag BLE"}
+                      {tag.lat == null || tag.lng == null
+                        ? "Sin ubicación"
+                        : tag.bitacoraId
+                          ? `Bitácora ${tag.bitacoraId}`
+                          : tag.folioBle || tag.placa
+                            ? `Folio ${tag.folioBle || tag.placa}`
+                            : tag.cliente || "Tag BLE"}
                       {tag.rssi != null ? ` · ${tag.rssi} dBm` : ""}
                     </span>
                   </div>
-                  {typeof onBleRegisterEvent === "function" ? (
+                  {typeof onBleLocate === "function" && (
+                    <button
+                      type="button"
+                      className="wialon-map-sidebar__ble-locate"
+                      title="Detectar ubicación ahora"
+                      aria-label={`Detectar ubicación de ${tag.label || tag.bleId}`}
+                      disabled={bleLocateBusyId === String(tag.bleId)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void handleBleLocate(tag);
+                      }}
+                    >
+                      <i className={`fa ${bleLocateBusyId === String(tag.bleId) ? "fa-spinner fa-spin" : "fa-location-crosshairs"}`} aria-hidden="true" />
+                    </button>
+                  )}
+                  {typeof onBleRegisterEvent === "function" && tag.lat != null && tag.lng != null ? (
                     <button
                       type="button"
                       className="wialon-map-sidebar__ble-register"
@@ -1634,7 +1715,7 @@ const WialonMap = ({
                     >
                       <i className="fa fa-plus" aria-hidden="true" />
                     </button>
-                  ) : (
+                  ) : typeof onBleRegisterEvent === "function" ? null : (
                     <span className="ble-chip ble-chip--sm">BLE</span>
                   )}
                 </div>

@@ -4,8 +4,10 @@
     "main": "index.js",
     "type": "module",
     "scripts": {
-        "test": "node --test services/wialonNotificationService.unlink.test.js services/bleRelations.test.js",
-        "test:ble": "node --test services/bleRelations.test.js",
+        "test": "node --test services/wialonNotificationService.unlink.test.js services/bleRelations.test.js services/bleScanner.test.js",
+        "test:ble": "node --test services/bleRelations.test.js services/bleScanner.test.js",
+        "test:ble:scanner": "node --test services/bleScanner.test.js",
+        "verify:ble:scanner": "node scripts/verifyBleScannerIntegration.js",
         "test:unlink": "node --test services/wialonNotificationService.unlink.test.js",
         "dev": "node --watch index.js",
         "start": "node index.js"

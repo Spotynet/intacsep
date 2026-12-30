@@ -11,6 +11,7 @@ import {
   isGestureRequiredError,
   isSessionPresenceOptedOut,
   matchDeviceToTrackableTag,
+  radioIdsFromDevice,
   selectTrackableTags,
   SESSION_OPT_OUT_KEY,
   setSessionPresenceOptOut,
@@ -78,6 +79,60 @@ describe("buildLinkedIdSet / matchDeviceToTrackableTag", () => {
       matchDeviceToTrackableTag({bleId: "only-inventory", source: "leScan"}, tags),
       null,
     );
+  });
+
+  it("matches a MAC-registered tag after its radio id has been learned", () => {
+    const tags = [
+      {
+        bleId: "mac:F01204B0B154",
+        mac: "F0:12:04:B0:B1:54",
+        radioIds: ["FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1200:45396"],
+        active: true,
+        bitacora: "x",
+        label: "TEST CDT",
+      },
+    ];
+    const device = {
+      bleId: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1200:45396",
+      deviceId: "chrome-device",
+      ibeacon: {
+        uuid: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825",
+        major: 1200,
+        minor: 45396,
+      },
+    };
+    assert.deepEqual(radioIdsFromDevice(device), [
+      "FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1200:45396",
+      "chrome-device",
+    ]);
+    assert.equal(matchDeviceToTrackableTag(device, tags)?.label, "TEST CDT");
+  });
+
+  it("matches a MAC-only tag by the same major/minor first registration derives from the printed MAC", () => {
+    const tags = [
+      {
+        bleId: "mac:F01204B0B154",
+        mac: "F0:12:04:B0:B1:54",
+        radioIds: [],
+        active: true,
+        bitacora: "x",
+        label: "TEST CDT",
+      },
+    ];
+    const matched = matchDeviceToTrackableTag(
+      {
+        bleId: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825:1200:45396",
+        deviceId: "chrome-device",
+        ibeacon: {
+          uuid: "FDA50693-A4E2-4FB1-AFCF-C6EB07647825",
+          major: 0x04b0,
+          minor: 0xb154,
+        },
+      },
+      tags,
+    );
+    assert.equal(matched?.bleId, "mac:F01204B0B154");
+    assert.equal(matched?.label, "TEST CDT");
   });
 
   it("matches a linked H1 by printed MAC when the advertisement name carries the suffix", () => {

@@ -94,6 +94,32 @@ export const getBluetoothSupport = () => {
   return {secure, hasApi, canRequestDevice, canLeScan, reason};
 };
 
+export const watchPhoneGps = (onFix, onError) => {
+  if (!navigator.geolocation) {
+    onError?.("Geolocalización no disponible en este navegador.");
+    return () => {};
+  }
+  const watchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      onFix?.({
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        seenAt: new Date(pos.timestamp).toISOString(),
+      });
+    },
+    (err) => onError?.(err?.message || "No se pudo obtener GPS."),
+    {enableHighAccuracy: true, timeout: 15000, maximumAge: 2000},
+  );
+  return () => {
+    try {
+      navigator.geolocation.clearWatch(watchId);
+    } catch {
+      /* ignore */
+    }
+  };
+};
+
 export const getPhoneGps = () =>
   new Promise((resolve) => {
     if (!navigator.geolocation) {
